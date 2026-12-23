@@ -17,8 +17,13 @@ async function fixture(t) {
     },
     async put(data, catalog) {
       if (catalog) this.head = JSON.parse(data.toString());
-      storage.set(storage.size + 1, data);
-      return storage.size;
+      const id = (this.sequence || 0) + 1;
+      this.sequence = id;
+      storage.set(id, data);
+      return id;
+    },
+    async deleteBlocks(entries) {
+      for (const { id } of entries) storage.delete(id);
     },
     async latest() {
       return this.head;

@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const { randomBytes, createHash, createCipheriv, createDecipheriv, scrypt } = require('node:crypto');
+const { attachment } = require('./names');
 const { promisify } = require('node:util');
 const CHUNK = 24 * 1024 * 1024;
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -77,6 +78,7 @@ class Library {
     this.vault = null;
     this.encrypted = false;
     this.downloads = new Map();
+    this.pending = new Map();
     this.recent = null;
   }
   snapshot() {
@@ -89,7 +91,14 @@ class Library {
     };
   }
   store() {
-    saveJson(this.file, { ...this.snapshot(), base: this.base, dirty: this.dirty });
+    // Only this Mac's local deletion journal is authoritative. Never execute
+    // a queue from a catalog supplied by Telegram.
+    saveJson(this.file, {
+      ...this.snapshot(),
+      base: this.base,
+      dirty: this.dirty,
+      pending: [...this.pending.values()],
+    });
   }
   async refresh(initial = false) {
     if (this.dirty || this.saving) throw Error('Дождитесь сохранения изменений.');
@@ -105,6 +114,20 @@ class Library {
       throw Error('Не удалось найти каталог в Telegram. Проверьте канал.');
     const selected = local.dirty || !remote ? local : remote;
     this.items = validate(selected);
+    if (initial && local.pending) {
+      for (const entry of local.pending) {
+        if (
+          !Number.isSafeInteger(entry?.id) ||
+          entry.id <= 0 ||
+          !Number.isSafeInteger(entry.size) ||
+          entry.size <= 0 ||
+          entry.size > CHUNK + 28
+        )
+          throw Error('Повреждена локальная очередь удаления.');
+        this.pending.set(entry.id, entry);
+      }
+    }
+    this.protectCopies();
     this.rev = selected.rev;
     this.base = remote?.rev || 'empty';
     this.dirty = !!local.dirty && this.rev !== this.base;
@@ -112,7 +135,7 @@ class Library {
     this.encrypted = !!selected.encrypted;
     if (this.key && hash(this.key) !== this.vault?.check) this.key = null;
     this.store();
-    if (this.dirty) this.schedule();
+    if (this.dirty || this.pending.size) this.schedule();
     this.changed();
   }
   async setEncryption(enabled, password) {
@@ -127,7 +150,7 @@ class Library {
     this.encrypted = !!enabled;
     this.touch();
   }
-  schedule(delay = 4000) {
+  schedule(delay = this.pending.size ? 0 : 4000) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush().catch(() => {}), delay);
     this.timer.unref();
@@ -139,12 +162,43 @@ class Library {
     this.schedule();
     this.changed();
   }
+  protectCopies() {
+    if (!this.pending.size) return;
+    for (const node of this.items.values()) {
+      for (const block of node.blocks || []) this.pending.delete(block.id);
+    }
+  }
+  async clearDeleted(rev) {
+    if (!this.pending.size || this.rev !== rev || this.dirty) return;
+    this.protectCopies();
+    const batch = [...this.pending.values()];
+    for (let offset = 0; offset < batch.length; offset += 50) {
+      const group = batch.slice(offset, offset + 50);
+      // Re-check the latest published catalog before destructive work,
+      // including after a restart or a lost upload acknowledgement.
+      const remote = await this.cloud.latest();
+      if (this.rev !== rev || this.dirty) return;
+      if (!remote || remote.rev !== rev)
+        throw Error('Обнаружен конфликт версий. Удаление остановлено.');
+      const live = new Set();
+      for (const node of validate(remote).values()) for (const b of node.blocks || []) live.add(b.id);
+      if (group.some((b) => live.has(b.id)))
+        throw Error('Обнаружен конфликт ссылок. Удаление остановлено.');
+      await this.cloud.deleteBlocks(group);
+      for (const entry of group) {
+        this.pending.delete(entry.id);
+        if (this.recent?.id === entry.id) this.recent = null;
+      }
+      this.store();
+      this.changed();
+    }
+  }
   async flush() {
     if (this.saving) {
       await this.saving;
       return this.flush();
     }
-    if (!this.dirty) return;
+    if (!this.dirty && !this.pending.size) return;
     clearTimeout(this.timer);
     const rev = this.rev;
     const data = Buffer.from(JSON.stringify(this.snapshot()));
@@ -159,18 +213,21 @@ class Library {
       this.error = '';
       this.dirty = this.rev !== rev;
       this.store();
+      await this.clearDeleted(rev);
     })();
     this.changed();
     try {
       await this.saving;
     } catch (e) {
-      this.error = e.message.startsWith('Обнаружен')
+      this.error = e.message?.startsWith('Обнаружен')
         ? e.message
-        : 'Каталог пока не сохранён в Telegram. Повторяем попытку.';
+        : !this.dirty && this.pending.size
+          ? 'Telegram пока не подтвердил удаление. Повторяем попытку.'
+          : 'Каталог пока не сохранён в Telegram. Повторяем попытку.';
       throw e;
     } finally {
       this.saving = false;
-      if (this.dirty) this.schedule(this.error ? 30000 : 4000);
+      if (this.dirty || this.pending.size) this.schedule(this.error ? 30000 : undefined);
       this.changed();
     }
   }
@@ -183,8 +240,29 @@ class Library {
   remove(path) {
     if (path === '/') throw failure(403);
     if (!this.items.has(path)) throw failure(404);
-    for (const k of this.items.keys()) if (under(k, path)) this.items.delete(k);
-    this.touch();
+    const previous = this.items;
+    const pending = this.pending;
+    const { rev, dirty } = this;
+    this.items = new Map(previous);
+    this.pending = new Map(pending);
+    for (const [k, node] of previous)
+      if (under(k, path)) {
+        for (const block of node.blocks || []) {
+          this.pending.set(block.id, {
+            id: block.id,
+            size: block.n + (node.sealed ? 28 : 0),
+            named: !!block.named,
+          });
+        }
+        this.items.delete(k);
+      }
+    this.protectCopies();
+    try {
+      this.touch();
+    } catch (e) {
+      Object.assign(this, { items: previous, pending, rev, dirty });
+      throw e;
+    }
   }
   relocate(from, to, copy, overwrite) {
     if (!this.items.has(from)) throw failure(404);
@@ -211,11 +289,14 @@ class Library {
     let size = 0,
       bytes = [],
       count = 0;
-    const push = async () => {
+    const push = async (last) => {
       const data = Buffer.concat(bytes, count);
       const encoded = key ? seal(data, key) : data;
-      const id = await this.cloud.put(encoded);
-      blocks.push({ id, n: count, digest: hash(encoded) });
+      const total =
+        expected == null ? (last ? blocks.length + 1 : null) : Math.ceil(Number(expected) / CHUNK);
+      const label = key ? undefined : attachment(path, blocks.length, total);
+      const id = await this.cloud.put(encoded, false, label);
+      blocks.push({ id, n: count, digest: hash(encoded), named: !!label });
       size += count;
       count = 0;
       bytes = [];
@@ -224,14 +305,14 @@ class Library {
     for await (const packet of source) {
       let offset = 0;
       while (offset < packet.length) {
+        if (count === CHUNK) await push(false);
         const n = Math.min(CHUNK - count, packet.length - offset);
         bytes.push(packet.subarray(offset, offset + n));
         count += n;
         offset += n;
-        if (count === CHUNK) await push();
       }
     }
-    if (count) await push();
+    if (count) await push(true);
     if ((expected != null && size !== Number(expected)) || source.aborted) throw failure(400);
     if (this.items.get(path) !== old || !this.items.get(parent(path))?.directory) throw failure(409);
     this.items.set(path, { size, blocks, time: Date.now(), sealed: !!key });

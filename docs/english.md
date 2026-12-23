@@ -13,4 +13,6 @@ Build from a checkout with Apple Command Line Tools, Rust stable and the officia
 3. A private channel named Lipa Drive holds file blocks and catalogs. Enable optional encryption under **Настройки** before adding sensitive content. Keep a second copy, including the encryption password. Names, file sizes, the catalog and local write cache are outside the file encryption boundary.
 4. Copy a test file into `~/Lipa Drive`. Wait for pending uploads and catalog sync. Reconnect, read back and compare the file before relying on any transfer.
 
-Removing a file from Finder does not erase existing Telegram documents or previous catalogs. Do not edit the channel manually. The [Telegram API terms](https://core.telegram.org/api/terms) apply. This software is unaffiliated with Telegram.
+New unencrypted uploads retain the original filename. Files over 24 MiB are split into numbered parts. **Настройки → Добавить подписи** adds captions to eligible legacy attachments without re-uploading them. Encrypted blocks keep neutral names.
+
+As of 0.1.2, deleting the last reference in Finder removes the corresponding data messages after the new catalog is saved. Failures are retried from a local queue. Old catalogs retain metadata but cannot restore removed content. Do not edit the channel manually. The [Telegram API terms](https://core.telegram.org/api/terms) apply. This software is unaffiliated with Telegram.

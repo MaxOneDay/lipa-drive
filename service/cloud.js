@@ -22,7 +22,7 @@ class Cloud {
       {
         deviceModel: label,
         systemVersion: 'macOS',
-        appVersion: '0.1.1',
+        appVersion: '0.1.2',
         connection: this.router.Connection,
         securityChecks: true,
         connectionRetries: 2,
@@ -113,9 +113,9 @@ class Cloud {
     this.router.persistent = true;
     return { owner: this.user, channel: this.id, session: this.client.session.save() };
   }
-  async put(bytes, catalog = false) {
+  async put(bytes, catalog = false, label) {
     // Explicit maxBufferSize keeps GramJS from treating large in-memory blocks as paths.
-    const name = catalog ? 'catalog.json' : 'block.bin';
+    const name = catalog ? 'catalog.json' : label?.name || 'block.bin';
     const file = await this.client.uploadFile({
       file: new CustomFile(name, bytes.length, '', bytes),
       workers: 4,
@@ -123,7 +123,7 @@ class Cloud {
     });
     const result = await this.client.sendFile(this.peer, {
       file,
-      caption: catalog ? snapshot : '',
+      caption: catalog ? snapshot : label?.caption || '',
       parseMode: false,
       silent: true,
       forceDocument: true,
@@ -132,6 +132,77 @@ class Cloud {
     if (!result?.id || Number(result.media?.document?.size) !== bytes.length)
       throw Error('Telegram не подтвердил размер документа.');
     return result.id;
+  }
+  async deleteBlocks(entries) {
+    // Always use the channel-scoped RPC, including for a single message.
+    if (!this.peer || String(this.peer.id) !== this.id || !this.peer.creator || !this.peer.broadcast)
+      throw Error('Канал Lipa Drive недоступен.');
+    const ids = entries.map((b) => b.id);
+    const docs = await this.client.getMessages(this.peer, { ids });
+    const remove = [];
+    for (const entry of entries) {
+      const post = docs.find((m) => m?.id === entry.id);
+      if (!post || post instanceof Api.MessageEmpty) continue;
+      const doc = post.media?.document;
+      const file = doc?.attributes?.find((a) => a instanceof Api.DocumentAttributeFilename)?.fileName;
+      if (
+        String(post.peerId?.channelId) !== this.id ||
+        !doc ||
+        Number(doc.size) !== entry.size ||
+        !file ||
+        post.message === snapshot ||
+        (entry.named ? !post.message?.startsWith('📄 ') : file !== 'block.bin')
+      )
+        throw Error('Документ не соответствует каталогу. Удаление остановлено.');
+      remove.push(entry.id);
+    }
+    if (!remove.length) return;
+    await this.client.invoke(new Api.channels.DeleteMessages({ channel: this.peer, id: remove }));
+    const remaining = await this.client.getMessages(this.peer, { ids: remove });
+    if (remaining.some((m) => m && !(m instanceof Api.MessageEmpty)))
+      throw Error('Telegram пока не подтвердил удаление.');
+  }
+  async labelLegacy(labels) {
+    // Only change the caption on existing, unsigned legacy documents in our
+    // private channel. The attachment, message ID and catalog stay unchanged.
+    if (!this.peer || String(this.peer.id) !== this.id || !this.peer.creator || !this.peer.broadcast)
+      throw Error('Канал Lipa Drive недоступен.');
+    const info = await this.client.invoke(new Api.channels.GetFullChannel({ channel: this.peer }));
+    if (
+      !info.fullChat.about?.includes(marker) ||
+      info.fullChat.participantsCount > 1 ||
+      info.fullChat.linkedChatId
+    )
+      throw Error('Проверьте приватность канала Lipa Drive.');
+    let updated = 0;
+    for (let offset = 0; offset < labels.length; offset += 50) {
+      const group = labels.slice(offset, offset + 50);
+      const messages = await this.client.getMessages(this.peer, { ids: group.map((x) => x.id) });
+      for (const { id, caption, size } of group) {
+        const msg = messages.find((m) => m?.id === id);
+        const doc = msg?.media?.document;
+        if (
+          !doc ||
+          msg.message ||
+          String(msg.peerId?.channelId) !== this.id ||
+          Number(doc.size) !== size
+        )
+          continue;
+        const attr = doc.attributes?.find((a) => a instanceof Api.DocumentAttributeFilename);
+        if (attr?.fileName !== 'block.bin') continue;
+        await this.client.editMessage(this.peer, {
+          message: id,
+          text: caption,
+          parseMode: false,
+          linkPreview: false,
+        });
+        const [check] = await this.client.getMessages(this.peer, { ids: [id] });
+        if (check?.message !== caption || String(check.media?.document?.id) !== String(doc.id))
+          throw Error('Не удалось подтвердить подпись документа.');
+        updated++;
+      }
+    }
+    return updated;
   }
   async get(id) {
     const [post] = await this.client.getMessages(this.peer, { ids: [id] });

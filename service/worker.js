@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { normalize, publicSettings, probe, routes, limit } = require('./route');
 const { Cloud } = require('./cloud');
+const { legacyLabels } = require('./names');
 const { Bridge, Finder, isFinderInfo } = require('./bridge');
 const { Library, saveJson, seal, unlock } = require('./library');
 const output = (data) => process.stdout.write(JSON.stringify(data) + '\n');
@@ -66,6 +67,7 @@ function state() {
     network: publicSettings(cfg.network),
     user: cloud?.display || '',
     saving: !!(library?.dirty || library?.saving),
+    deleting: library?.pending.size || 0,
     encrypted: !!library?.encrypted,
     locked: !!(library?.vault && !library.key),
     busy,
@@ -284,6 +286,19 @@ async function command(action, arg) {
       await library.setEncryption(arg.enabled, arg.password);
       save({ fileKey: library.key?.toString('base64') });
       break;
+    case 'labelLegacy': {
+      if (phase !== 'ready' || busy) throw Error('Дождитесь подключения диска.');
+      await drain();
+      if (!library || !cloud || busy) throw Error('Дождитесь подключения диска.');
+      busy = true;
+      notify();
+      try {
+        return await cloud.labelLegacy(legacyLabels(library.items));
+      } finally {
+        busy = false;
+        notify();
+      }
+    }
     case 'sync':
       await drain();
       await library.refresh();

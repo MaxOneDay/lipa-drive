@@ -175,7 +175,7 @@ async fn drive(app: AppHandle, action: String, mut arg: Value) -> Reply {
         }
         "autoMount" | "saveNetwork" | "key" => worker.persist_key()?,
         "state" | "probe" | "qr" | "phone" | "code" | "password" | "resetLogin" | "mount"
-        | "unmount" | "sync" | "encryption" | "logout" | "openDrive" => {}
+        | "unmount" | "sync" | "labelLegacy" | "encryption" | "logout" | "openDrive" => {}
         _ => return Err("Команда недоступна.".into()),
     }
     let reply = worker.request(&action, arg).await?;

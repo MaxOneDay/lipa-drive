@@ -214,6 +214,7 @@ function transfers(activity) {
 function updateButtons() {
   $('open').disabled = s.busy;
   $('sync').disabled = s.busy;
+  $('labelLegacy').disabled = s.phase !== 'ready' || s.busy;
   $('disconnect').disabled = s.busy;
   $('getQr').disabled = s.phase !== 'idle';
   $('usePhone').disabled = s.phase !== 'idle';
@@ -227,7 +228,7 @@ function render(next) {
   const previous = s;
   s = next;
   if (!networkLoaded) fill(s.network);
-  text('version', '0.1.1 · бета');
+  text('version', '0.1.2 · бета');
   text('route', routeLabels[s.route] || 'Подключаемся…');
   text(
     'modeLabel',
@@ -289,11 +290,13 @@ function render(next) {
   text('bytes', format(s.stats.bytes));
   text(
     'saved',
-    s.saving
-      ? 'Сохраняем каталог…'
-      : s.activity.length
-        ? 'Есть активные передачи'
-        : 'Нет несохранённых изменений',
+    s.deleting
+      ? 'Удаляем из Telegram · ' + s.deleting
+      : s.saving
+        ? 'Сохраняем каталог…'
+        : s.activity.length
+          ? 'Есть активные передачи'
+          : 'Нет несохранённых изменений',
   );
   if (ready) transfers(s.activity);
   $('autoMount').checked = s.autoMount;
@@ -374,6 +377,16 @@ $('modal').onsubmit = run(async () => {
   await dialogAction(password);
 });
 $('repeat').oninput = $('pwd').oninput = () => $('repeat').setCustomValidity('');
+$('labelLegacy').onclick = () =>
+  dialog(
+    'Добавить подписи в Telegram?',
+    'В закрытом канале Lipa Drive у старых документов block.bin появятся имена файлов с диска. Существующие подписи и зашифрованные файлы останутся без изменений.',
+    async () => {
+      const count = await call('labelLegacy');
+      notify(count ? 'Добавлено подписей — ' + count : 'Нет документов без подписи');
+    },
+    'Добавить',
+  );
 $('encrypt').onclick = () => {
   const enabled = s.locked || !s.encrypted;
   dialog(
