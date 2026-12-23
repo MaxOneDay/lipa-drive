@@ -2,7 +2,7 @@
 
 Lipa Drive mounts a private Telegram channel as a folder in Finder. This is an independent, experimental Telegram API client for Apple Silicon. The current UI is in Russian.
 
-**Use disposable copies only.** Local proxy tests and a real macOS mount with a simulated Telegram backend pass. An end-to-end account test is still needed. This is a single-writer preview.
+**Use disposable copies only.** Local proxy tests and a real macOS mount with a simulated Telegram backend pass. A small upload to a real account succeeded over a system VPN. Testing an external proxy without a VPN is still pending. Finder stores `.DS_Store` locally. This is a single-writer preview.
 
 ## Setup
 

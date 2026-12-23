@@ -84,6 +84,37 @@ test('Authenticated WebDAV and non-destructive move, copy and delete', async (t)
   assert.equal(storage.size, 1);
   assert.equal(lib.items.has('/a'), false);
 });
+test('Finder metadata survives WebDAV verification without entering Telegram', async (t) => {
+  const { lib, bridge, storage } = await fixture(t);
+  const bytes = crypto.randomBytes(8196);
+  const req = (url, method, headers = {}, body) =>
+    fetch(bridge.url + url, {
+      method,
+      headers: { authorization: 'Bearer ' + bridge.token, ...headers },
+      body,
+    });
+  const name = '.DS_Store';
+  assert.equal((await req(name, 'PUT', {}, bytes)).status, 201);
+  const props = await req(name, 'PROPFIND', { Depth: '0' });
+  assert.equal(props.status, 207);
+  assert.match(await props.text(), /<d:getcontentlength>8196</);
+  assert.match(await (await req('', 'PROPFIND', { Depth: '1' })).text(), /\.DS_Store/);
+  assert.equal((await req(name, 'HEAD')).headers.get('content-length'), '8196');
+  assert.ok(
+    Buffer.from(await (await req(name, 'GET', { Range: 'bytes=3-9' })).arrayBuffer()).equals(
+      bytes.subarray(3, 10),
+    ),
+  );
+  assert.equal((await req(name, 'MOVE', { Destination: bridge.url + 'export.bin' })).status, 403);
+  assert.equal((await req(name, 'PUT', {}, bytes.subarray(0, 123))).status, 204);
+  assert.equal((await req(name, 'DELETE')).status, 204);
+  assert.equal((await req(name, 'PROPFIND')).status, 404);
+  assert.equal(lib.items.size, 1);
+  assert.equal(lib.dirty, false);
+  assert.equal(storage.size, 0);
+  assert.equal((await req('.DS_Store.backup', 'PUT', {}, bytes)).status, 201);
+  assert.ok(lib.items.has('/.DS_Store.backup'));
+});
 test(
   'Finder integration with rclone and in-memory Telegram substitute',
   { skip: !process.env.LIPA_TEST_MOUNT, timeout: 140000 },
@@ -95,6 +126,9 @@ test(
       await finder.attach(path.join(dir, 'cache'));
       await finder.poll(true);
       assert.equal(finder.ready, true);
+      const finderData = crypto.randomBytes(8196);
+      const sidecar = path.join(folder, '.DS_Store');
+      await fs.writeFile(sidecar, finderData);
       const file = path.join(folder, 'hello.bin');
       const data = crypto.randomBytes(1024 * 1024 + 53);
       await fs.writeFile(file, data);
@@ -103,8 +137,16 @@ test(
       const written = lib.items.get('/hello.bin');
       assert.equal(written?.size, data.length, 'write-back did not commit the complete file');
       assert.ok(data.equals(storage.get(written.blocks[0].id)), 'uploaded bytes differ');
+      for (let i = 0; i < 60; i++) {
+        await finder.poll(true);
+        if (!finder.queue.length && !bridge.active.size) break;
+        await pause(500);
+      }
+      assert.equal(finder.queue.length, 0, 'Finder metadata still pending');
+      assert.ok(!lib.items.has('/.DS_Store'));
       await finder.detach();
       await finder.attach(path.join(dir, 'cache2'));
+      assert.ok(finderData.equals(await fs.readFile(sidecar)), 'missing local Finder data');
       assert.ok(data.equals(await fs.readFile(file)), 'downloaded bytes differ');
       await fs.rename(file, path.join(folder, 'moved.bin'));
       assert.ok(lib.items.has('/moved.bin'));

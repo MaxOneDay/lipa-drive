@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { normalize, publicSettings, probe, routes, limit } = require('./route');
 const { Cloud } = require('./cloud');
-const { Bridge, Finder } = require('./bridge');
+const { Bridge, Finder, isFinderInfo } = require('./bridge');
 const { Library, saveJson, seal, unlock } = require('./library');
 const output = (data) => process.stdout.write(JSON.stringify(data) + '\n');
 console.log = console.info = console.warn = () => {};
@@ -49,7 +49,7 @@ function state() {
     }
   const activity = [...(bridge?.active.values() || [])];
   for (const entry of finder?.queue || [])
-    if (!activity.some((a) => a.name === entry.name)) activity.push(entry);
+    if (!isFinderInfo(entry.name) && !activity.some((a) => a.name === entry.name)) activity.push(entry);
   return {
     phase,
     qr,
@@ -103,6 +103,20 @@ async function mount() {
 async function drain() {
   if (busy) throw Error('Дождитесь завершения операции.');
   if (finder) await finder.poll(true);
+  if (
+    finder?.queue.length &&
+    finder.queue.every((file) => isFinderInfo(file.name)) &&
+    !bridge?.active.size
+  ) {
+    // Let local Finder writes finish before disconnecting. Keep the same
+    // strict queue checks and never discard a pending user upload.
+    for (let i = 0; i < 8 && finder?.queue.length; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await finder?.poll(true);
+    }
+    if (finder?.queue.length && finder.queue.every((file) => isFinderInfo(file.name)))
+      throw Error('Finder ещё сохраняет настройки папки. Повторите через несколько секунд.');
+  }
   if (finder?.queue.length || bridge?.active.size)
     throw Error('В очереди есть файлы. Дождитесь окончания передачи.');
   if (library) await limit(library.flush(), 14000, 'Каталог пока не сохранён. Проверьте подключение.');

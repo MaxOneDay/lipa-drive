@@ -1584,7 +1584,7 @@ checksum = "91d3c7928816ab9ebef4682f0ade7e64c74f0ecd50428cef4eeaa5aa62155307"
 
 [[package]]
 name = "lipa-drive"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rfd",
  "security-framework",

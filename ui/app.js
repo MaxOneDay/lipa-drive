@@ -227,7 +227,7 @@ function render(next) {
   const previous = s;
   s = next;
   if (!networkLoaded) fill(s.network);
-  text('version', '0.1.0 · бета');
+  text('version', '0.1.1 · бета');
   text('route', routeLabels[s.route] || 'Подключаемся…');
   text(
     'modeLabel',

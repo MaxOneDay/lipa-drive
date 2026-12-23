@@ -1,6 +1,7 @@
 'use strict';
 const http = require('node:http');
-const { randomBytes } = require('node:crypto');
+const { createReadStream, createWriteStream } = require('node:fs');
+const { createHash, randomBytes } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { clean, parent, failure } = require('./library');
@@ -46,6 +47,31 @@ function range(size, value) {
   if (a > b || a >= size) throw failure(416);
   return [a, b];
 }
+// Finder writes a .DS_Store per directory. rclone validates each PUT with
+// a PROPFIND. Preserve these files locally, outside the cloud catalog.
+const isFinderInfo = (name) => path.posix.basename(name) === '.DS_Store';
+function infoPath(lib, name) {
+  const digest = createHash('sha256').update(parent(name)).digest('hex');
+  return path.join(lib.file + '.finder', digest);
+}
+async function finderInfo(file) {
+  try {
+    const stat = await fs.stat(file);
+    return { size: stat.size, time: Math.floor(stat.mtimeMs) };
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+async function writeInfo(file, req) {
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = file + '.' + id();
+  try {
+    await pipeline(req, createWriteStream(tmp, { flags: 'wx', mode: 0o600 }));
+    await fs.rename(tmp, file);
+  } finally {
+    await fs.unlink(tmp).catch(() => {});
+  }
+}
 class Bridge {
   constructor(library, changed) {
     this.library = library;
@@ -79,8 +105,9 @@ class Bridge {
     if (req.headers.authorization !== 'Bearer ' + this.token) throw failure(401);
     const name = resource(req.url),
       lib = this.library,
-      meta = lib.items.get(name),
       method = req.method;
+    const local = isFinderInfo(name) ? infoPath(lib, name) : null;
+    const meta = local ? await finderInfo(local) : lib.items.get(name);
     const finish = (status, body = '') => {
       res.writeHead(status);
       res.end(body);
@@ -91,13 +118,17 @@ class Bridge {
       res.setHeader('Allow', 'OPTIONS, PROPFIND, HEAD, GET, PUT, MKCOL, MOVE, COPY, DELETE');
       return finish(200);
     }
-    if (
-      /(^|\/)(\.DS_Store|\._[^/]*|\.Spotlight-V100|\.fseventsd|\.Trashes|\.TemporaryItems)(\/|$)/.test(
-        name,
-      )
-    ) {
+    if (/(^|\/)(\._[^/]*|\.Spotlight-V100|\.fseventsd|\.Trashes|\.TemporaryItems)(\/|$)/.test(name)) {
       req.resume();
       return finish(['PUT', 'MKCOL'].includes(method) ? 201 : 404);
+    }
+    if (local) {
+      if (!lib.items.get(parent(name))?.directory) throw failure(409);
+      if (method === 'PUT') {
+        await writeInfo(local, req);
+        return finish(meta ? 204 : 201);
+      }
+      if (method === 'MKCOL') throw failure(405);
     }
     if (method === 'MKCOL') {
       lib.mkdir(name);
@@ -122,8 +153,12 @@ class Bridge {
     if (!meta) throw failure(404);
     if (method === 'PROPFIND') {
       let xml = row(name, meta);
-      if (meta.directory && req.headers.depth !== '0')
+      if (meta.directory && req.headers.depth !== '0') {
         for (const [k, v] of lib.items) if (k !== name && parent(k) === name) xml += row(k, v);
+        const child = path.posix.join(name, '.DS_Store');
+        const info = await finderInfo(infoPath(lib, child));
+        if (info) xml += row(child, info);
+      }
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       return finish(
         207,
@@ -133,13 +168,15 @@ class Bridge {
       );
     }
     if (method === 'DELETE') {
-      lib.remove(name);
+      if (local) await fs.unlink(local);
+      else lib.remove(name);
       return finish(204);
     }
     if (method === 'MOVE' || method === 'COPY') {
       if (!req.headers.destination) throw failure(400);
       const target = resource(req.headers.destination),
         exists = lib.items.has(target);
+      if (local || isFinderInfo(target)) throw failure(403);
       lib.relocate(name, target, method === 'COPY', req.headers.overwrite !== 'F');
       return finish(exists ? 204 : 201);
     }
@@ -154,6 +191,7 @@ class Bridge {
       res.setHeader('Content-Range', 'bytes ' + first + '-' + last + '/' + meta.size);
     }
     if (method === 'HEAD' || !meta.size) return res.end();
+    if (local) return pipeline(createReadStream(local, { start: first, end: last }), res);
     if (meta.sealed && !lib.key) {
       res.removeHeader('Content-Length');
       throw failure(423);
@@ -341,4 +379,4 @@ class Finder {
     if (this.child) throw Error('Дождитесь отключения диска.');
   }
 }
-module.exports = { Bridge, Finder, range, mounted };
+module.exports = { Bridge, Finder, range, mounted, isFinderInfo };
