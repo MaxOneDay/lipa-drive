@@ -1,0 +1,38 @@
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.10.0'
+      - run: npm ci --ignore-scripts
+      - run: LIPA_TEST_LARGE=1 npm test
+      - run: node --check ui/app.js
+      - run: cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 --no-deps > /dev/null
+      - run: bash -n tools/package.sh
+  macos:
+    if: github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.10.0'
+      - run: npm ci --ignore-scripts
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: npm run build
+      - run: npm test

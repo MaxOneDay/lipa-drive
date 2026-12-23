@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lipa Drive</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside data-tauri-drag-region>
+      <div class="brand"><img src="lipa.png" alt="" />Lipa Drive</div>
+      <nav aria-label="Разделы">
+        <button data-tab="disk" class="selected">
+          <svg viewBox="0 0 24 24"><path d="m2 14 3-9h14l3 9v5H2zm0 0h20M6 16.5h.2M9 16.5h.2" /></svg
+          >Мой диск
+        </button>
+        <button data-tab="connection">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9.3" />
+            <ellipse cx="12" cy="12" rx="4" ry="9.3" />
+            <path d="M3 9h18M3 15h18" /></svg
+          >Подключение
+        </button>
+        <button data-tab="settings">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 5h4m4 0h10M3 12h10m4 0h4M3 19h4m4 0h10" />
+            <circle cx="9" cy="5" r="2" />
+            <circle cx="15" cy="12" r="2" />
+            <circle cx="9" cy="19" r="2" /></svg
+          >Настройки
+        </button>
+      </nav>
+      <button id="indicator" class="statusButton">
+        <span class="dot" id="dot"></span
+        ><span><b id="route">Нет подключения</b><small id="modeLabel">Автоматически</small></span>
+      </button>
+    </aside>
+    <main>
+      <header data-tauri-drag-region>
+        <h1 id="title">Мой диск</h1>
+        <span id="version"></span>
+      </header>
+      <div id="scroll">
+        <div class="container">
+          <div id="error" role="alert" hidden></div>
+          <section id="disk">
+            <div id="welcome" class="welcome" hidden>
+              <img src="lipa.png" alt="" width="90" height="90" />
+              <h2>Ваш диск в Finder</h2>
+              <p>
+                Файлы хранятся в отдельном закрытом канале Lipa Drive. При первом входе приложение
+                создаст его в вашем Telegram.
+              </p>
+            </div>
+            <form id="keys" class="compact" hidden>
+              <div class="box">
+                <label
+                  >API ID<input
+                    type="text"
+                    inputmode="numeric"
+                    id="apiId"
+                    placeholder="Число"
+                    required
+                    maxlength="10"
+                    pattern="[1-9][0-9]{4,9}"
+                /></label>
+                <label
+                  >API Hash<input
+                    id="apiHash"
+                    type="password"
+                    maxlength="32"
+                    minlength="32"
+                    placeholder="32 символа"
+                    autocomplete="off"
+                    required
+                /></label>
+              </div>
+              <div class="actions">
+                <button type="button" class="link" id="getKey">Получить ключи ↗</button
+                ><button class="primary">Продолжить</button>
+              </div>
+              <p class="footnote">
+                На my.telegram.org выберите API development tools. Ключи и сеанс защищены Связкой ключей
+                macOS.
+              </p>
+            </form>
+            <div id="login" class="compact" hidden>
+              <div class="stack" id="start">
+                <button class="primary" id="getQr">Войти по QR-коду</button
+                ><button class="link" id="usePhone">Войти по номеру телефона</button>
+              </div>
+              <form id="auth" hidden>
+                <div class="box">
+                  <label
+                    ><span id="prompt"></span><input id="value" required autocomplete="off"
+                  /></label>
+                </div>
+                <div class="actions">
+                  <button type="button" class="link" id="back">Назад</button
+                  ><button class="primary" id="submitLogin">Войти</button>
+                </div>
+              </form>
+              <div id="qrPanel" class="center" hidden>
+                <h2>Вход в Telegram</h2>
+                <img id="qr" alt="QR-код для входа в Telegram" width="192" height="192" hidden />
+                <p id="qrHint">Подключаемся…</p>
+                <button id="cancelQr">Отменить</button>
+              </div>
+            </div>
+            <div id="waiting" class="center" hidden>
+              <h2>Подключение</h2>
+              <p id="waitText">Подключаемся к Telegram…</p>
+            </div>
+            <button class="routeLink link" id="setupNetwork" hidden>Настроить прокси</button>
+            <div id="home" hidden>
+              <div class="driveHead">
+                <img src="lipa.png" alt="" width="70" height="70" />
+                <div>
+                  <h2>Lipa Drive</h2>
+                  <p id="folder"></p>
+                </div>
+                <button id="open" class="primary">Открыть в Finder</button>
+              </div>
+              <div class="box">
+                <div class="row"><span id="owner"></span><strong id="diskStatus"></strong></div>
+                <div class="row"><span id="counts"></span><strong id="bytes"></strong></div>
+                <div class="row"><span id="saved"></span><button id="sync">Обновить</button></div>
+              </div>
+              <div class="actions"><span></span><button id="disconnect">Отключить диск</button></div>
+              <h3>Передачи</h3>
+              <div id="activity" class="box" aria-live="polite"></div>
+              <p>
+                После копирования в Finder дождитесь загрузки и сохранения списка файлов. Держите
+                отдельную копию важных данных.
+              </p>
+              <p>
+                При удалении последней копии с диска Lipa Drive удаляет её документы из Telegram.
+                Восстановить файл через старый каталог после этого не получится.
+              </p>
+            </div>
+          </section>
+          <section id="connection" hidden>
+            <form id="proxyForm" autocomplete="off">
+              <div class="seg" role="group" aria-label="Режим подключения">
+                <label><input type="radio" name="mode" value="auto" checked />Автоматически</label>
+                <label><input type="radio" name="mode" value="direct" />Напрямую</label>
+                <label><input type="radio" name="mode" value="proxy" />Только прокси</label>
+              </div>
+              <p id="explain"></p>
+              <div id="proxyFields">
+                <h3>Прокси для Lipa Drive</h3>
+                <div class="box">
+                  <label
+                    >Тип<select id="type">
+                      <option value="socks5">SOCKS5</option>
+                      <option value="mtproxy">MTProxy</option>
+                    </select></label
+                  >
+                  <label
+                    >Сервер<input
+                      id="host"
+                      placeholder="Имя сервера или IP"
+                      maxlength="253"
+                      spellcheck="false"
+                  /></label>
+                  <label>Порт<input type="number" id="port" min="1" max="65535" value="1080" /></label>
+                  <label id="userRow"
+                    >Логин<input
+                      id="user"
+                      maxlength="255"
+                      placeholder="Необязательно"
+                      spellcheck="false"
+                  /></label>
+                  <label
+                    ><span id="secretLabel">Пароль</span
+                    ><input
+                      id="secret"
+                      type="password"
+                      maxlength="255"
+                      placeholder="Необязательно"
+                      autocomplete="new-password"
+                  /></label>
+                </div>
+                <p id="secretHint"></p>
+              </div>
+              <div id="checks" role="status"></div>
+              <div class="actions">
+                <button id="forget" type="button" class="link danger">Забыть прокси</button>
+                <div>
+                  <button type="button" id="test">Проверить</button>
+                  <button class="primary" id="apply">Сохранить</button>
+                </div>
+              </div>
+            </form>
+          </section>
+          <section id="settings" hidden>
+            <h3>Диск</h3>
+            <div class="box">
+              <label
+                >Подключать диск после входа<input type="checkbox" id="autoMount" role="switch"
+              /></label>
+              <div class="row">
+                <span>Кэш на Mac<small id="cachePath"></small></span
+                ><button id="cache">Выбрать…</button>
+              </div>
+              <div class="row" id="resetRow">
+                <span>Вернуть стандартную папку</span><button id="resetCache">Сбросить</button>
+              </div>
+            </div>
+            <p>Для записи Finder использует временный кэш. Меняйте его папку при отключённом диске.</p>
+            <h3>Имена файлов в Telegram</h3>
+            <div class="box">
+              <div class="row">
+                <span>Файлы из предыдущих версий</span
+                ><button id="labelLegacy">Добавить подписи…</button>
+              </div>
+            </div>
+            <p>
+              Новые файлы сохраняют имя при загрузке. Для файлов больше 24 МиБ в канале указаны номера
+              частей. Зашифрованные документы остаются без подписи.
+            </p>
+            <h3>Шифрование содержимого</h3>
+            <div class="box">
+              <div class="row">
+                <span id="encryptLabel"></span><button id="encrypt">Включить…</button>
+              </div>
+            </div>
+            <p>
+              Действует для новых файлов. Имена в списке файлов и временный кэш остаются открытыми.
+              Сохраните пароль отдельно.
+            </p>
+            <h3>Учётная запись</h3>
+            <div class="box">
+              <div class="row">
+                <span id="account"></span><button id="signout" class="danger">Выйти…</button
+                ><button id="changeKey">Заменить ключи</button>
+              </div>
+            </div>
+            <p class="credits">
+              Lipa Drive · MIT · Независимое приложение на основе Telegram API. Проект не связан с
+              Telegram.
+            </p>
+          </section>
+        </div>
+      </div>
+    </main>
+    <dialog id="dialog">
+      <form id="modal">
+        <h3 id="dialogTitle"></h3>
+        <p id="details"></p>
+        <div id="newPassword" class="box">
+          <label
+            >Пароль<input type="password" id="pwd" minlength="8" autocomplete="new-password" /></label
+          ><label id="repeatRow"
+            >Повторите<input type="password" id="repeat" autocomplete="new-password"
+          /></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="dismiss">Отмена</button
+          ><button class="primary" id="confirm">Продолжить</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>
