@@ -115,3 +115,46 @@ test(
     }
   },
 );
+test(
+  'WebDAV streaming beyond 2 GiB and full SHA-256 after restoring a fresh catalog',
+  { skip: !process.env.LIPA_TEST_LARGE, timeout: 180000 },
+  async (t) => {
+    const { lib, dir, bridge, cloud, storage } = await fixture(t);
+    const { deflateRawSync, inflateRawSync } = require('node:zlib');
+    const { Readable } = require('node:stream');
+    // Keep the mock backend bounded. Each generated MiB has a distinct prefix.
+    const save = cloud.put.bind(cloud);
+    cloud.put = async (data, catalog) =>
+      save(catalog ? data : deflateRawSync(data, { level: 1 }), catalog);
+    cloud.get = async (id) => inflateRawSync(storage.get(id));
+    const length = 2 ** 31 + 1103;
+    const digest = crypto.createHash('sha256');
+    function* generate() {
+      for (let offset = 0; offset < length; offset += 1024 * 1024) {
+        const part = Buffer.alloc(Math.min(length - offset, 1024 * 1024), (offset >>> 20) % 251);
+        part.writeUInt32LE(offset);
+        digest.update(part);
+        yield part;
+      }
+    }
+    const headers = { authorization: 'Bearer ' + bridge.token };
+    const url = bridge.url + 'large.bin';
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: { ...headers, 'content-length': String(length) },
+      body: Readable.from(generate()),
+      duplex: 'half',
+    });
+    assert.equal(response.status, 201);
+    await lib.flush();
+    const restored = new Library(cloud, path.join(dir, 'restored.json'), () => {});
+    await restored.refresh(true);
+    bridge.library = restored;
+    const file = await fetch(url, { headers });
+    assert.equal(file.status, 200);
+    assert.equal(Number(file.headers.get('content-length')), length);
+    const actual = crypto.createHash('sha256');
+    for await (const packet of file.body) actual.update(packet);
+    assert.equal(actual.digest('hex'), digest.digest('hex'));
+  },
+);

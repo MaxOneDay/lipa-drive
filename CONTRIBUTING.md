@@ -8,8 +8,10 @@
 npm ci --ignore-scripts
 npm test
 npm run build
-LIPA_TEST_MOUNT=1 npm test
+LIPA_TEST_MOUNT=1 LIPA_TEST_LARGE=1 npm test
 ```
+
+В PR запускаются переносимые проверки на Linux, включая потоковую запись и чтение файла больше 2 ГиБ. После слияния в `main` GitHub Actions дополнительно собирает приложение на macOS. Проверку монтирования проводят на месте с `LIPA_TEST_MOUNT=1`.
 
 Команда сборки требует Mac с Apple Silicon. Она проверяет загруженный rclone по SHA-256 и создаёт локально подписанное приложение с официальным дистрибутивом Node.js. Убедитесь, что используете стандартный Node.js для arm64. Вспомогательные двоичные файлы, кэш, `node_modules` и сборки в Git не добавляются.
 

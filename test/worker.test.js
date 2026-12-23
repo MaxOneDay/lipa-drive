@@ -86,3 +86,37 @@ test('Settings round trip, worker redaction and wrong key handling', { timeout: 
   await worker.close();
   assert.equal(await fs.readFile(path.join(dir, 'settings.json'), 'utf8'), raw);
 });
+test('A phone with no existing account cannot trigger automatic sign-up', async (t) => {
+  const { Api } = require('telegram');
+  const cloud = new Cloud({ id: 12345, hash: 'a'.repeat(32) }, () => {});
+  t.after(() => cloud.stop());
+  const requests = [];
+  cloud.client.sendCode = async () => ({ phoneCodeHash: 'local' });
+  cloud.client.invoke = async (request) => {
+    requests.push(request.className);
+    assert.ok(request instanceof Api.auth.SignIn);
+    return new Api.auth.AuthorizationSignUpRequired({});
+  };
+  await assert.rejects(
+    cloud.authenticate('phone', '+12025550123', () => '12345'),
+    /существующего аккаунта/,
+  );
+  assert.deepEqual(requests, ['auth.SignIn']);
+});
+test('A storage channel with other subscribers or a linked group is rejected', async (t) => {
+  const { Api } = require('telegram');
+  const cloud = new Cloud({ id: 12345, hash: 'a'.repeat(32) }, () => {});
+  t.after(() => cloud.stop());
+  cloud.client.getMe = async () => ({ id: 12 });
+  cloud.client.iterDialogs = async function* () {
+    yield { entity: new Api.Channel({ title: 'Lipa Drive', creator: true, broadcast: true, id: 17 }) };
+  };
+  for (const flags of [{ participantsCount: 2 }, { participantsCount: 1, linkedChatId: 7 }]) {
+    cloud.client.invoke = async (request) => {
+      assert.ok(request instanceof Api.channels.GetFullChannel);
+      return { fullChat: { about: 'lipa.drive/files/v1', ...flags } };
+    };
+    await assert.rejects(cloud.open(), /приватность/);
+    assert.equal(cloud.peer, undefined);
+  }
+});

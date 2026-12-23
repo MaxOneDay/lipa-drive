@@ -59,6 +59,10 @@ class Cloud {
         ...params,
         phoneNumber: phone,
         phoneCode: () => prompt('code'),
+        // GramJS can otherwise fall through to automatic sign-up and ToS acceptance.
+        firstAndLastNames: async () => {
+          throw Error('Войдите с номером существующего аккаунта Telegram.');
+        },
       });
     }
   }
@@ -73,11 +77,21 @@ class Cloud {
     let candidate;
     for await (const d of this.client.iterDialogs({})) {
       const entity = d.entity;
-      if (!(entity instanceof Api.Channel) || !entity.creator || !entity.broadcast || entity.username)
+      if (
+        !(entity instanceof Api.Channel) ||
+        !entity.creator ||
+        !entity.broadcast ||
+        entity.username ||
+        entity.usernames?.some((u) => u.active)
+      )
         continue;
       if (channel ? String(entity.id) !== channel : entity.title !== label) continue;
       const info = await this.client.invoke(new Api.channels.GetFullChannel({ channel: entity }));
       if (!info.fullChat.about?.includes(marker)) continue;
+      if (info.fullChat.participantsCount > 1 || info.fullChat.linkedChatId)
+        throw Error(
+          'У канала Lipa Drive есть подписчики или связанная группа. Проверьте приватность канала.',
+        );
       if (candidate) throw Error('Найдено несколько каналов Lipa Drive. Проверьте их названия.');
       candidate = entity;
       if (channel) break;
