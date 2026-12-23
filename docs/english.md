@@ -1,0 +1,16 @@
+# Lipa Drive for macOS
+
+Lipa Drive mounts a private Telegram channel as a folder in Finder. This is an independent, experimental Telegram API client for Apple Silicon. The current UI is in Russian.
+
+**Use disposable copies only.** Local proxy tests and a real macOS mount with a simulated Telegram backend pass. An end-to-end account test is still needed. This is a single-writer preview.
+
+## Setup
+
+Build from a checkout with Apple Command Line Tools, Rust stable and the official arm64 Node.js distribution. Run `npm ci --ignore-scripts`, `npm test` and `npm run build`. Optionally run `LIPA_TEST_MOUNT=1 npm test` for the local mount exercise. Open `dist/Lipa Drive.app`. Local ad hoc signing does not include Apple notarization.
+
+1. Open **Подключение** (Connection) if you need a SOCKS5 proxy or an MTProxy with a supported secret. Enter your own trusted endpoint, then click **Проверить** (Test) and **Сохранить** (Save). Automatic mode attempts a direct connection first. Select **Только прокси** to prevent direct fallback. The app does not change your system VPN.
+2. Register your API credentials at [my.telegram.org](https://my.telegram.org/apps) and enter them in the desktop app. Sign in by QR or phone. An account session grants Telegram client access. Keep secrets and QR codes private.
+3. A private channel named Lipa Drive holds file blocks and catalogs. Enable optional encryption under **Настройки** before adding sensitive content. Keep a second copy, including the encryption password. Names, file sizes, the catalog and local write cache are outside the file encryption boundary.
+4. Copy a test file into `~/Lipa Drive`. Wait for pending uploads and catalog sync. Reconnect, read back and compare the file before relying on any transfer.
+
+Removing a file from Finder does not erase existing Telegram documents or previous catalogs. Do not edit the channel manually. The [Telegram API terms](https://core.telegram.org/api/terms) apply. This software is unaffiliated with Telegram.

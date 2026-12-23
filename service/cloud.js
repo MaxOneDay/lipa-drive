@@ -1,0 +1,146 @@
+'use strict';
+const { TelegramClient, Api } = require('telegram');
+const { StringSession } = require('telegram/sessions');
+const { CustomFile } = require('telegram/client/uploads');
+const { Logger } = require('telegram/extensions');
+const { Router, limit } = require('./route');
+const QRCode = require('qrcode');
+
+const label = 'Lipa Drive';
+const marker = 'lipa.drive/files/v1';
+const snapshot = '#LipaDriveCatalogV1';
+class Cloud {
+  constructor(settings, notify) {
+    this.settings = settings;
+    this.notify = notify;
+    this.router = new Router(settings.network, () => notify());
+    this.credentials = { apiId: settings.id, apiHash: settings.hash };
+    this.client = new TelegramClient(
+      new StringSession(settings.session || ''),
+      settings.id,
+      settings.hash,
+      {
+        deviceModel: label,
+        systemVersion: 'macOS',
+        appVersion: '0.1.0',
+        connection: this.router.Connection,
+        securityChecks: true,
+        connectionRetries: 2,
+        autoReconnect: true,
+        baseLogger: new Logger('none'),
+      },
+    );
+    this.cancelled = false;
+  }
+  async start() {
+    if (!(await limit(this.client.connect(), 37000)))
+      throw Error('Нет ответа от Telegram. Проверьте прокси.');
+  }
+  async authenticate(kind, phone, prompt) {
+    const params = {
+      password: () => prompt('password'),
+      onError: async (e) => {
+        throw e;
+      },
+    };
+    if (kind === 'qr') {
+      await this.client.signInUserWithQrCode(this.credentials, {
+        ...params,
+        qrCode: async ({ token }) => {
+          const image = await QRCode.toDataURL('tg://login?token=' + token.toString('base64url'), {
+            width: 380,
+            margin: 2,
+          });
+          if (!this.cancelled) prompt('qr', image);
+        },
+      });
+    } else {
+      await this.client.signInUser(this.credentials, {
+        ...params,
+        phoneNumber: phone,
+        phoneCode: () => prompt('code'),
+      });
+    }
+  }
+  async open() {
+    const user = await limit(this.client.getMe(), 20000);
+    if (!user?.id) throw Error('Войдите в Telegram заново.');
+    this.user = String(user.id);
+    this.display = user.firstName || user.username || 'Telegram';
+    const { channel, owner } = this.settings;
+    if (owner && this.user !== owner) throw Error('Ожидался другой аккаунт Telegram.');
+    // Never adopt a private channel by title alone. Reject ambiguous identities.
+    let candidate;
+    for await (const d of this.client.iterDialogs({})) {
+      const entity = d.entity;
+      if (!(entity instanceof Api.Channel) || !entity.creator || !entity.broadcast || entity.username)
+        continue;
+      if (channel ? String(entity.id) !== channel : entity.title !== label) continue;
+      const info = await this.client.invoke(new Api.channels.GetFullChannel({ channel: entity }));
+      if (!info.fullChat.about?.includes(marker)) continue;
+      if (candidate) throw Error('Найдено несколько каналов Lipa Drive. Проверьте их названия.');
+      candidate = entity;
+      if (channel) break;
+    }
+    if (!candidate && channel)
+      throw Error('Сохранённый канал не найден. Проверьте его доступность и приватность.');
+    if (!candidate) {
+      const result = await this.client.invoke(
+        new Api.channels.CreateChannel({
+          title: label,
+          broadcast: true,
+          about: 'Хранилище Lipa Drive. Для чтения файлов нужны все сообщения. ' + marker,
+        }),
+      );
+      candidate = result.chats.find((x) => x instanceof Api.Channel);
+    }
+    this.peer = candidate;
+    this.id = String(candidate.id);
+    this.router.persistent = true;
+    return { owner: this.user, channel: this.id, session: this.client.session.save() };
+  }
+  async put(bytes, catalog = false) {
+    // Explicit maxBufferSize keeps GramJS from treating large in-memory blocks as paths.
+    const name = catalog ? 'catalog.json' : 'block.bin';
+    const file = await this.client.uploadFile({
+      file: new CustomFile(name, bytes.length, '', bytes),
+      workers: 4,
+      maxBufferSize: 32 * 1024 * 1024,
+    });
+    const result = await this.client.sendFile(this.peer, {
+      file,
+      caption: catalog ? snapshot : '',
+      parseMode: false,
+      silent: true,
+      forceDocument: true,
+      attributes: [new Api.DocumentAttributeFilename({ fileName: name })],
+    });
+    if (!result?.id || Number(result.media?.document?.size) !== bytes.length)
+      throw Error('Telegram не подтвердил размер документа.');
+    return result.id;
+  }
+  async get(id) {
+    const [post] = await this.client.getMessages(this.peer, { ids: [id] });
+    if (!post?.media?.document) throw Error('Фрагмент файла отсутствует в канале.');
+    if (Number(post.media.document.size) > 32 * 1024 * 1024)
+      throw Error('Размер фрагмента превышает 32 МБ.');
+    return this.client.downloadMedia(post, {});
+  }
+  async latest() {
+    const item = (list) => list.find((m) => m.message === snapshot && m.media?.document);
+    const post =
+      item(await this.client.getMessages(this.peer, { limit: 80 })) ||
+      item(await this.client.getMessages(this.peer, { search: snapshot, limit: 8 }));
+    if (!post) return null;
+    if (Number(post.media.document.size) > 32 * 1024 * 1024)
+      throw Error('Список файлов слишком велик.');
+    const data = await this.client.downloadMedia(post, {});
+    return JSON.parse(data.toString('utf8'));
+  }
+  async stop() {
+    this.cancelled = true;
+    this.router.stop();
+    await this.client.destroy();
+  }
+}
+module.exports = { Cloud };

@@ -1,0 +1,47 @@
+{
+  "productName": "Lipa Drive",
+  "version": "0.1.0",
+  "identifier": "local.lipa.drive",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lipa Drive",
+        "width": 900,
+        "height": 630,
+        "minWidth": 775,
+        "minHeight": 540,
+        "resizable": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ],
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "main-local",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-start-dragging"
+          ]
+        }
+      ],
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../ui/lipa.png",
+      "../art/lipa.icns"
+    ]
+  }
+}

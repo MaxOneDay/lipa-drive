@@ -1,0 +1,17 @@
+{
+  "name": "lipa-drive",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "build": "bash tools/package.sh"
+  },
+  "dependencies": {
+    "telegram": "2.26.22",
+    "qrcode": "1.5.4"
+  }
+}
