@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lipa Drive</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+      <defs>
+        <symbol id="i-drive" viewBox="0 0 24 24">
+          <rect x="3" y="13" width="18" height="7" rx="2" />
+          <path d="M3 15L6 5h12l3 10M16 16.5h1.5" />
+        </symbol>
+        <symbol id="i-history" viewBox="0 0 24 24">
+          <path d="M3 5v5h5M3.5 10a9 9 0 1 1 .7 7M12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-signal" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <ellipse cx="12" cy="12" rx="4" ry="9" />
+          <path d="M3 12h18" />
+        </symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24">
+          <path
+            d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"
+          />
+        </symbol>
+        <symbol id="i-tick" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="m8 12 3 3 5-6" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l4 2" />
+        </symbol>
+        <symbol id="i-up" viewBox="0 0 24 24">
+          <path d="M12 16V3M6 9l6-6 6 6M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+        </symbol>
+        <symbol id="i-down" viewBox="0 0 24 24">
+          <path d="M12 3v13M6 10l6 6 6-6M4 15v4a2 2 0 002 2h12a2 2 0 002-2v-4" />
+        </symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v6m0 3v.2" />
+        </symbol>
+        <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24">
+          <path d="M20 5v5h-5m5-1a8 8 0 1 0-.6 7" />
+        </symbol>
+        <symbol id="i-remove" viewBox="0 0 24 24">
+          <path d="M4 6h16M9 6V3h6v3M6 6l1.2 15h9.6L18 6M10 10v7m4-7v7" />
+        </symbol>
+        <symbol id="i-external" viewBox="0 0 24 24">
+          <path d="M13 4h7v7M20 4 9 15M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4" />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+          <path d="M3 5h4m4 0h10M3 12h10m4 0h4M3 19h4m4 0h10" />
+          <circle cx="9" cy="5" r="2" />
+          <circle cx="15" cy="12" r="2" />
+          <circle cx="9" cy="19" r="2" />
+        </symbol>
+        <symbol id="i-eject" viewBox="0 0 24 24"><path d="M12 5 3 15h18zM3 19h18" /></symbol>
+        <symbol id="i-files" viewBox="0 0 24 24">
+          <path d="M9 3h7l5 5v12H9zM16 3v5h5M5 7H3v14h2" />
+        </symbol>
+      </defs>
+    </svg>
+    <aside data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region><img src="lipa.png" alt="" />Lipa Drive</div>
+      <nav aria-label="Разделы">
+        <button data-tab="disk" class="selected" aria-pressed="true">
+          <svg aria-hidden="true"><use href="#i-drive"></use></svg><span>Мой диск</span
+          ><b id="badge" hidden></b>
+        </button>
+        <button data-tab="history" hidden>
+          <svg aria-hidden="true"><use href="#i-history"></use></svg><span>История</span>
+        </button>
+        <button data-tab="connection">
+          <svg aria-hidden="true"><use href="#i-signal"></use></svg><span>Подключение</span>
+        </button>
+        <button data-tab="settings">
+          <svg aria-hidden="true"><use href="#i-settings"></use></svg><span>Настройки</span>
+        </button>
+      </nav>
+      <button id="indicator" class="statusButton" title="Проверить подключение">
+        <span class="dot" id="dot"></span>
+        <span><b id="route">Подключаемся…</b><small id="modeLabel"></small></span>
+      </button>
+    </aside>
+    <main>
+      <header data-tauri-drag-region>
+        <h1 id="title" data-tauri-drag-region>Мой диск</h1>
+        <button id="open" class="primary" hidden>
+          <svg aria-hidden="true"><use href="#i-folder"></use></svg
+          ><span id="openLabel">Открыть в Finder</span>
+        </button>
+      </header>
+      <div id="scroll">
+        <div class="container">
+          <div id="error" role="alert" hidden></div>
+          <div id="problem" role="alert" hidden></div>
+          <section id="disk">
+            <div id="welcome" class="welcome" hidden>
+              <img src="lipa.png" alt="" width="90" height="90" />
+              <h2>Ваш диск в Finder</h2>
+              <p>
+                Файлы хранятся в отдельном закрытом канале Lipa Drive. При первом входе приложение
+                создаст его в вашем Telegram.
+              </p>
+            </div>
+            <form id="keys" class="compact" hidden>
+              <div class="box">
+                <label
+                  >API ID<input
+                    type="text"
+                    inputmode="numeric"
+                    id="apiId"
+                    placeholder="Число"
+                    required
+                    maxlength="10"
+                    pattern="[1-9][0-9]{4,9}"
+                /></label>
+                <label
+                  >API Hash<input
+                    id="apiHash"
+                    type="password"
+                    maxlength="32"
+                    minlength="32"
+                    placeholder="32 символа"
+                    autocomplete="off"
+                    required
+                /></label>
+              </div>
+              <div class="actions">
+                <button type="button" class="link" id="getKey">Получить ключи ↗</button
+                ><button class="primary">Продолжить</button>
+              </div>
+              <p class="footnote">
+                На my.telegram.org выберите API development tools. Ключи и сеанс защищены Связкой
+                ключей macOS.
+              </p>
+            </form>
+            <div id="login" class="compact" hidden>
+              <div class="stack" id="start">
+                <button class="primary" id="getQr">Войти по QR-коду</button
+                ><button class="link" id="usePhone">Войти по номеру телефона</button>
+              </div>
+              <form id="auth" hidden>
+                <div class="box">
+                  <label
+                    ><span id="prompt"></span><input id="value" required autocomplete="off"
+                  /></label>
+                </div>
+                <div class="actions">
+                  <button type="button" class="link" id="back">Назад</button
+                  ><button class="primary" id="submitLogin">Войти</button>
+                </div>
+              </form>
+              <div id="qrPanel" class="center" hidden>
+                <h2>Вход в Telegram</h2>
+                <img id="qr" alt="QR-код для входа в Telegram" width="192" height="192" hidden />
+                <p id="qrHint">Подключаемся…</p>
+                <button id="cancelQr">Отменить</button>
+              </div>
+            </div>
+            <div id="waiting" class="center" role="status">
+              <h2>Подключение</h2>
+              <p id="waitText">Подключаемся к Telegram…</p>
+            </div>
+            <button class="routeLink link" id="setupNetwork" hidden>Настроить прокси</button>
+
+            <div id="home" hidden>
+              <div role="status" aria-atomic="true">
+                <div class="heading">
+                  <svg aria-hidden="true"><use id="summaryIcon" href="#i-drive"></use></svg>
+                  <h2 id="summary"></h2>
+                </div>
+                <p class="desc" id="guidance"></p>
+              </div>
+              <div class="actions" id="helpActions" hidden>
+                <button class="primary" id="retry">
+                  <svg aria-hidden="true"><use href="#i-refresh"></use></svg
+                  ><span id="retryText">Повторить сейчас</span>
+                </button>
+                <button class="link" id="diagnostics">Диагностика</button>
+              </div>
+              <div id="activity" aria-label="Текущие операции"></div>
+              <div class="subheader">
+                <h3 id="recentTitle">Последние события</h3>
+                <button class="link" id="viewHistory">
+                  Вся история <svg aria-hidden="true"><use href="#i-next"></use></svg>
+                </button>
+              </div>
+              <div class="group" id="recent" hidden></div>
+              <div id="noEvents" class="group empty" hidden>
+                <svg aria-hidden="true"><use href="#i-folder"></use></svg>
+                <b id="emptyTitle">Пока нет передач</b>
+                <p>
+                  Перетащите файл в Lipa Drive в Finder. Здесь появятся этапы отправки и результат.
+                </p>
+              </div>
+              <p class="footnote" id="deletionHint">
+                При удалении последней копии с диска Lipa удалит документ из Telegram. Держите
+                отдельные копии важных файлов.
+              </p>
+            </div>
+          </section>
+          <section id="history" hidden>
+            <div class="heading">
+              <svg aria-hidden="true"><use href="#i-history"></use></svg>
+              <h2>История передач</h2>
+            </div>
+            <p class="desc">
+              Выберите файл, чтобы посмотреть результат. История хранится на этом Mac.
+            </p>
+            <div class="subheader">
+              <h3>Последние события</h3>
+              <button class="link" id="clearHistory">Очистить историю…</button>
+            </div>
+            <div id="events" class="group" hidden></div>
+            <div id="noHistory" class="group empty">
+              <svg aria-hidden="true"><use href="#i-history"></use></svg>
+              <b>История пуста</b>
+              <p>Здесь появятся подтверждённые изменения на диске.</p>
+            </div>
+          </section>
+          <section id="connection" hidden>
+            <div class="heading">
+              <svg aria-hidden="true"><use href="#i-signal"></use></svg>
+              <h2 id="connectionTitle">Подключение к Telegram</h2>
+            </div>
+            <p class="desc" id="routeHint"></p>
+            <details class="box diagnostics" id="serviceDetails">
+              <summary>Состояние служб</summary>
+              <div class="row"><span>Диск в Finder</span><strong id="diskCheck"></strong></div>
+              <div class="row"><span>Очередь передач</span><strong id="queueCheck"></strong></div>
+              <div class="row"><span>Ответ Telegram</span><strong id="replyCheck"></strong></div>
+              <div class="row"><span>Прокси Lipa</span><strong id="proxyCheck"></strong></div>
+              <div class="row">
+                <span>Каталог в Telegram</span><strong id="catalogCheck"></strong>
+              </div>
+            </details>
+            <h3>Режим подключения</h3>
+            <form id="proxyForm" autocomplete="off">
+              <div class="seg" role="group" aria-label="Режим подключения">
+                <label><input type="radio" name="mode" value="auto" checked />Автоматически</label>
+                <label><input type="radio" name="mode" value="direct" />Без прокси Lipa</label>
+                <label><input type="radio" name="mode" value="proxy" />Только прокси</label>
+              </div>
+              <p id="explain"></p>
+              <div id="proxyFields">
+                <h3>Прокси для Lipa Drive</h3>
+                <div class="box">
+                  <label
+                    >Тип<select id="type">
+                      <option value="socks5">SOCKS5</option>
+                      <option value="mtproxy">MTProxy</option>
+                    </select></label
+                  >
+                  <label
+                    >Сервер<input
+                      id="host"
+                      placeholder="Имя сервера или IP"
+                      maxlength="253"
+                      spellcheck="false"
+                  /></label>
+                  <label
+                    >Порт<input type="number" id="port" min="1" max="65535" value="1080"
+                  /></label>
+                  <label id="userRow"
+                    >Логин<input
+                      id="user"
+                      maxlength="255"
+                      placeholder="Необязательно"
+                      spellcheck="false"
+                  /></label>
+                  <label
+                    ><span id="secretLabel">Пароль</span
+                    ><input
+                      id="secret"
+                      type="password"
+                      maxlength="255"
+                      placeholder="Необязательно"
+                      autocomplete="new-password"
+                  /></label>
+                </div>
+                <p id="secretHint"></p>
+              </div>
+              <div id="checks" role="status"></div>
+              <div class="actions">
+                <button id="forget" type="button" class="link danger">Забыть прокси</button>
+                <div>
+                  <button type="button" id="test">Проверить</button>
+                  <button class="primary" id="apply">Сохранить</button>
+                </div>
+              </div>
+            </form>
+          </section>
+          <section id="settings" hidden>
+            <h3>Диск</h3>
+            <div class="box">
+              <div class="row" id="diskDetails">
+                <span>Папка в Finder<small id="folder"></small></span>
+                <strong id="diskCounts"></strong>
+              </div>
+              <label
+                >Подключать диск после входа<input type="checkbox" id="autoMount" role="switch"
+              /></label>
+              <div class="row">
+                <span>Кэш на Mac<small id="cachePath"></small></span
+                ><button id="cache">Выбрать…</button>
+              </div>
+              <div class="row" id="resetRow">
+                <span>Вернуть стандартную папку</span><button id="resetCache">Сбросить</button>
+              </div>
+            </div>
+            <p>
+              Для записи Finder использует временный кэш. Меняйте его папку при отключённом диске.
+            </p>
+            <h3>Удаление и замена</h3>
+            <p>
+              Когда вы удаляете последнюю копию с диска, Lipa удаляет документ из Telegram после
+              сохранения каталога. При замене файла предыдущая версия может остаться в канале.
+              Храните резервные копии отдельно.
+            </p>
+            <h3>Имена файлов в Telegram</h3>
+            <div class="box">
+              <div class="row">
+                <span>Файлы из предыдущих версий</span
+                ><button id="labelLegacy">Добавить подписи…</button>
+              </div>
+            </div>
+            <p>
+              Новые файлы сохраняют имя при загрузке. У больших файлов в канале указаны номера
+              частей. Зашифрованные документы остаются без подписи.
+            </p>
+            <h3>Шифрование содержимого</h3>
+            <div class="box">
+              <div class="row">
+                <span id="encryptLabel"></span><button id="encrypt">Включить…</button>
+              </div>
+            </div>
+            <p>
+              Действует для новых файлов. Имена в списке файлов и временный кэш остаются открытыми.
+              Сохраните пароль отдельно.
+            </p>
+            <h3>Учётная запись</h3>
+            <div class="box">
+              <div class="row">
+                <span id="account"></span><button id="signout" class="danger">Выйти…</button
+                ><button id="changeKey">Заменить ключи</button>
+              </div>
+            </div>
+            <p class="credits">
+              Lipa Drive <span id="version">0.2.0</span> · MIT · Независимое приложение на основе
+              Telegram API. Проект не связан с Telegram.
+            </p>
+          </section>
+        </div>
+      </div>
+      <footer id="diskBar" hidden>
+        <button class="link" id="diskInfo" title="Настройки и объём диска">
+          <svg aria-hidden="true"><use href="#i-drive"></use></svg><span id="diskStatus"></span>
+        </button>
+        <span class="stamp" id="catalogTime"></span>
+        <button
+          class="link iconOnly"
+          id="sync"
+          title="Обновить каталог"
+          aria-label="Обновить каталог"
+        >
+          <svg aria-hidden="true"><use href="#i-refresh"></use></svg>
+        </button>
+        <button class="link" id="disconnect">
+          <svg aria-hidden="true"><use href="#i-eject"></use></svg> Отключить диск
+        </button>
+      </footer>
+    </main>
+    <dialog id="fileDialog" aria-labelledby="fileTitle">
+      <div class="subheader">
+        <h2 id="fileTitle"></h2>
+        <button class="link iconOnly" id="closeFile" aria-label="Закрыть">
+          <svg aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div id="fileDetails" class="box"></div>
+      <p id="fileHint"></p>
+      <div class="actions">
+        <button id="findFile">
+          <svg aria-hidden="true"><use href="#i-folder"></use></svg> Показать в Finder
+        </button>
+        <button class="primary" id="openMessage">
+          <svg aria-hidden="true"><use href="#i-external"></use></svg> Открыть в Telegram
+        </button>
+      </div>
+    </dialog>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <form id="modal">
+        <h3 id="dialogTitle"></h3>
+        <p id="details"></p>
+        <div id="newPassword" class="box">
+          <label
+            >Пароль<input
+              type="password"
+              id="pwd"
+              minlength="8"
+              autocomplete="new-password" /></label
+          ><label id="repeatRow"
+            >Повторите<input type="password" id="repeat" autocomplete="new-password"
+          /></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="dismiss">Отмена</button
+          ><button class="primary" id="confirm">Продолжить</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+    <template id="fileIcon">
+      <svg class="filemark" aria-hidden="true" viewBox="0 0 36 42">
+        <path d="M6 1h15l11 11v26q0 3-3 3H6q-3 0-3-3V4q0-3 3-3Z" fill="#f0f4f7" stroke="#bdcbd3" />
+        <path d="M21 1v9q0 2 2 2h9" fill="#c4d3db" />
+        <path d="M9 15h16m-16 4h12" stroke="#a2b5c1" stroke-width="1.4" />
+        <rect x=".5" y="23" width="29" height="14" rx="3" />
+        <text
+          x="15"
+          y="33"
+          font-size="9"
+          font-family="Arial"
+          font-weight="700"
+          text-anchor="middle"
+          fill="white"
+        ></text>
+      </svg>
+    </template>
+    <template id="transfer">
+      <article class="group transfer">
+        <div class="file">
+          <div class="filename"><b dir="auto"></b><small></small></div>
+          <span class="meter" aria-hidden="true"></span>
+        </div>
+        <progress max="100" hidden></progress>
+        <div class="steps"><span></span><i></i><span></span><i></i><span></span></div>
+      </article>
+    </template>
+    <template id="event">
+      <button class="file">
+        <span class="filename"><b dir="auto"></b><small></small></span>
+        <span class="result"></span>
+        <svg aria-hidden="true"><use href="#i-next"></use></svg>
+      </button>
+    </template>
+    <script src="status.js"></script>
+    <script src="files.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
