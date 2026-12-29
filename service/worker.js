@@ -9,11 +9,12 @@ const { Cloud } = require('./cloud');
 const { legacyLabels } = require('./names');
 const { Bridge, Finder, isFinderInfo } = require('./bridge');
 const { Library, saveJson, seal, unlock } = require('./library');
+const { Activity } = require('./activity');
 const output = (data) => process.stdout.write(JSON.stringify(data) + '\n');
 console.log = console.info = console.warn = () => {};
 process.umask(0o077);
 const location = path.join(os.homedir(), 'Lipa Drive');
-let root, configFile, key, cfg, cloud, library, bridge, finder, answer, retry;
+let root, configFile, key, cfg, cloud, library, bridge, finder, log, answer, retry;
 let phase = 'idle',
   qr = '',
   problem = '',
@@ -37,26 +38,46 @@ function explain(e) {
   if (/^[А-ЯЁа-яё]/.test(msg)) return msg.slice(0, 200);
   return 'Не удалось выполнить операцию. Проверьте соединение и повторите попытку.';
 }
+function menuSummary(s) {
+  if (s.queueError || s.problem || s.activity.some((x) => x.type === 'retry'))
+    return 'Требуется внимание';
+  if (s.route === 'offline') return 'Нет связи с Telegram';
+  if (s.phase !== 'ready') return s.phase === 'idle' ? 'Требуется вход' : 'Подключаемся…';
+  if (s.activity.length) return 'В работе · ' + s.activity.length;
+  if (s.deleting) return 'Удаляем из Telegram…';
+  if (s.saving) return 'Сохраняем каталог…';
+  if (!s.mounted) return 'Диск отключён';
+  if (!s.checkedAt) return 'Проверяем очередь…';
+  const at = s.history[0]?.at;
+  if (!at) return 'Диск подключён';
+  const when = new Date(at);
+  const today = when.toDateString() === new Date().toDateString();
+  const time = today
+    ? when.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })
+    : when.toLocaleDateString('ru');
+  return 'Последняя операция · ' + time;
+}
 function state() {
-  const stats = { files: 0, dirs: 0, bytes: 0 };
-  if (library)
-    for (const [name, node] of library.items) {
-      if (name === '/') continue;
-      if (node.directory) stats.dirs++;
-      else {
-        stats.files++;
-        stats.bytes += node.size;
-      }
-    }
-  const activity = [...(bridge?.active.values() || [])];
-  for (const entry of finder?.queue || [])
-    if (!isFinderInfo(entry.name) && !activity.some((a) => a.name === entry.name)) activity.push(entry);
-  return {
+  const view = log?.view(library) || {
+    stats: { files: 0, dirs: 0, bytes: 0 },
+    history: [],
+    recentFiles: [],
+  };
+  const queue = (finder?.queue || []).filter((x) => !isFinderInfo(x.name));
+  const activity =
+    log?.activity(bridge?.active.values() || [], queue, finder?.checkedAt || 0) || [];
+  const snapshot = {
+    ...view,
     phase,
     qr,
-    stats,
     activity,
-    problem: library?.error || problem,
+    onlineAt: cloud?.router.onlineAt || 0,
+    checkedAt: finder?.checkedAt || 0,
+    queueError: finder?.ready ? finder.queueError || '' : '',
+    savedAt: log?.savedAt || 0,
+    historyError: log?.problem || '',
+    catalogError: library?.error || '',
+    problem: library?.error || problem || log?.problem || '',
     hasApi: !!cfg.id,
     mounted: !!finder?.ready,
     location,
@@ -72,6 +93,7 @@ function state() {
     locked: !!(library?.vault && !library.key),
     busy,
   };
+  return { ...snapshot, menu: menuSummary(snapshot) };
 }
 function notify() {
   if (scheduled || closing) return;
@@ -121,7 +143,22 @@ async function drain() {
   }
   if (finder?.queue.length || bridge?.active.size)
     throw Error('В очереди есть файлы. Дождитесь окончания передачи.');
-  if (library) await limit(library.flush(), 14000, 'Каталог пока не сохранён. Проверьте подключение.');
+  if (library) {
+    const files = library;
+    const publishing = files.dirty || files.saving || files.pending.size;
+    await limit(files.flush(), 14000, 'Каталог пока не сохранён. Проверьте подключение.');
+    // Finder may accept another write while Telegram confirms the snapshot.
+    if (publishing && finder) await finder.poll(true);
+    if (
+      files !== library ||
+      finder?.queue.length ||
+      bridge?.active.size ||
+      files.dirty ||
+      files.saving ||
+      files.pending.size
+    )
+      throw Error('Появились новые изменения. Дождитесь их сохранения.');
+  }
 }
 async function discard() {
   clearTimeout(retry);
@@ -133,9 +170,10 @@ async function discard() {
   cloud = null;
   if (library) {
     clearTimeout(library.timer);
-    clearTimeout(library.eviction);
-    library.recent = null;
+    library.clearCache();
   }
+  log?.close();
+  log = null;
   library = null;
   await bridge?.close();
   bridge = null;
@@ -171,11 +209,19 @@ async function launch(kind, phone) {
     const identity = await client.open();
     if (cloud !== client) return;
     save(identity);
-    const files = new Library(
-      client,
-      path.join(root, 'catalog-' + client.user + '-' + client.id + '.json'),
-      notify,
-    );
+    phase = 'catalog';
+    notify();
+    const filename = path.join(root, 'catalog-' + client.user + '-' + client.id + '.json');
+    const activity = new Activity(filename + '.activity', key, notify);
+    const files = new Library(client, filename, notify, (event, data) => {
+      try {
+        activity.event(event, data);
+      } catch {
+        // Diagnostics must never undo a successful local or remote commit.
+        activity.problem = 'Не удалось обновить историю на этом Mac.';
+        notify();
+      }
+    });
     await files.refresh(true);
     if (cloud !== client) return;
     if (cfg.fileKey && files.vault) {
@@ -185,8 +231,10 @@ async function launch(kind, phone) {
         .digest('hex');
       if (digest === files.vault.check) files.key = Buffer.from(cfg.fileKey, 'base64');
     }
+    activity.restore(files);
     library = files;
-    bridge = new Bridge(library, notify);
+    log = activity;
+    bridge = new Bridge(library, notify, (event, item) => activity.transfer(event, item));
     await bridge.start();
     finder = new Finder(path.join(__dirname, '..', 'rclone'), location, bridge, notify);
     phase = 'ready';
@@ -246,7 +294,8 @@ async function command(action, arg) {
     case 'phone':
     case 'qr':
       if (phase !== 'idle' || cfg.session) throw Error('Вход уже выполняется.');
-      if (action === 'phone' && !/^\+\d{7,15}$/.test(arg)) throw Error('Введите номер с кодом страны.');
+      if (action === 'phone' && !/^\+\d{7,15}$/.test(arg))
+        throw Error('Введите номер с кодом страны.');
       void launch(action, arg);
       break;
     case 'code':
@@ -257,7 +306,8 @@ async function command(action, arg) {
       phase = 'connecting';
       break;
     case 'resetLogin':
-      if (cfg.session || phase === 'ready' || phase === 'opening') throw Error('Дождитесь входа.');
+      if (cfg.session || ['ready', 'opening', 'catalog'].includes(phase))
+        throw Error('Дождитесь входа.');
       await discard();
       problem = '';
       break;
@@ -299,10 +349,44 @@ async function command(action, arg) {
         notify();
       }
     }
-    case 'sync':
-      await drain();
-      await library.refresh();
+    case 'revealFile': {
+      if (!finder?.ready || !log || !library) throw Error('Диск отключён.');
+      return log.reveal(library, arg);
+    }
+    case 'openMessage': {
+      if (!log || !library || phase !== 'ready' || !cloud?.id)
+        throw Error('Дождитесь подключения диска.');
+      return { channel: cloud.id, post: log.message(library, arg) };
+    }
+    case 'clearHistory':
+      if (!log) throw Error('Дождитесь подключения диска.');
+      log.clear();
       break;
+    case 'retry': {
+      if (!library || phase !== 'ready' || busy) throw Error('Дождитесь подключения диска.');
+      const files = library;
+      const drive = finder;
+      cloud.router.reconnect?.();
+      if (drive?.ready) await drive.retry();
+      if (files !== library) throw Error('Диск отключён.');
+      if (files.error || files.dirty || files.pending.size) {
+        await limit(
+          files.flush(),
+          14000,
+          'Ждём подтверждения от Telegram. Оставьте диск подключённым.',
+        );
+      }
+      break;
+    }
+    case 'sync': {
+      if (!library || phase !== 'ready') throw Error('Дождитесь подключения диска.');
+      const files = library;
+      await drain();
+      if (files !== library) throw Error('Диск отключён.');
+      await files.refresh();
+      if (files === library && !files.dirty) log.savedAt = Date.now();
+      break;
+    }
     case 'logout':
       if (!cfg.session) throw Error('Активного сеанса нет.');
       await drain();

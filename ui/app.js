@@ -4,7 +4,8 @@ const show = (id, yes) => {
   $(id).hidden = !yes;
 };
 const text = (id, value) => {
-  $(id).textContent = value;
+  const target = $(id);
+  if (target.textContent !== value) target.textContent = value;
 };
 const read = (id) => $(id).value;
 const tabs = [...document.querySelectorAll('nav button')];
@@ -15,24 +16,12 @@ let current = 'disk',
   networkLoaded = false,
   noticeTimer,
   dialogAction;
-const routeLabels = {
-  idle: 'Нет подключения',
-  'connecting-direct': 'Проверяем сеть…',
-  'connecting-proxy': 'Подключаем прокси…',
-  direct: 'Напрямую',
-  proxy: 'Через прокси',
-  offline: 'Нет связи',
-  mixed: 'Два маршрута',
-};
-const modes = { auto: 'Автоматически', direct: 'Напрямую', proxy: 'Только прокси' };
-const format = (n) => {
-  const i = Math.min(4, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024)));
-  return (
-    (n / 1024 ** i).toLocaleString('ru', { maximumFractionDigits: 1 }) +
-    ' ' +
-    ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'][i]
-  );
-};
+const { bytes: format, time } = DriveStatus;
+const pending = new Set();
+const transfers = FileLists.transfers();
+const recent = FileLists.events('recent', showFile);
+const events = FileLists.events('events', showFile);
+let selectedFile;
 function error(msg) {
   text('error', msg || '');
   show('error', !!msg);
@@ -49,14 +38,25 @@ function run(fn) {
     event?.preventDefault();
     error('');
     const button = event?.submitter || event?.currentTarget;
-    if (button?.tagName === 'BUTTON') button.disabled = true;
+    if (button?.tagName === 'BUTTON') {
+      if (pending.has(button)) return;
+      pending.add(button);
+      button.setAttribute('aria-busy', 'true');
+      button.disabled = true;
+    }
     try {
       await fn(event);
     } catch (e) {
       error(typeof e === 'string' ? e : e.message);
     } finally {
-      if (button?.tagName === 'BUTTON') button.disabled = false;
-      if (s) updateButtons();
+      if (pending.delete(button)) {
+        button.removeAttribute('aria-busy');
+        button.disabled = false;
+      }
+      if (s) {
+        if ((button === $('retry') || button === $('sync')) && s.phase === 'ready') showDashboard();
+        updateButtons();
+      }
     }
   };
 }
@@ -72,13 +72,20 @@ function page(name) {
     tab.classList.toggle('selected', active);
     tab.setAttribute('aria-pressed', String(active));
     show(tab.dataset.tab, active);
-    if (active) text('title', tab.textContent);
+    if (active) text('title', tab.querySelector('span').textContent);
   }
   $('scroll').scrollTop = 0;
-  error(name === 'disk' ? s?.problem : '');
+  error('');
+  if (s) showIssue();
 }
 for (const tab of tabs) tab.onclick = () => page(tab.dataset.tab);
 $('indicator').onclick = $('setupNetwork').onclick = () => page('connection');
+$('diskInfo').onclick = () => page('settings');
+$('viewHistory').onclick = () => page('history');
+$('diagnostics').onclick = () => {
+  page('connection');
+  $('serviceDetails').open = true;
+};
 const mode = () => document.querySelector('[name="mode"]:checked').value;
 function describe() {
   const m = mode(),
@@ -86,8 +93,10 @@ function describe() {
   text(
     'explain',
     {
-      auto: 'Сначала подключаемся к Telegram напрямую. Если ответа нет, пробуем ваш прокси. Без адреса прокси доступно только прямое подключение.',
-      direct: 'Lipa Drive связывается с Telegram напрямую. Сохранённый прокси не используется.',
+      auto: read('host').trim()
+        ? 'Сначала используем сеть Mac. Если Telegram не отвечает, пробуем ваш прокси.'
+        : 'Сейчас используется сеть Mac. Введите адрес и порт прокси для автоматического переключения.',
+      direct: 'Lipa Drive использует сеть Mac. Сохранённый в приложении прокси останется выключен.',
       proxy:
         'Все подключения Lipa Drive к Telegram идут через этот сервер. Если он недоступен, приложение ждёт восстановления связи.',
     }[m],
@@ -160,7 +169,9 @@ $('test').onclick = run(async () => {
       ...rows.map((r) => {
         const el = document.createElement('span');
         el.textContent =
-          (r.route === 'direct' ? 'Напрямую' : 'Прокси') + ' · ' + (r.ok ? r.ms + ' мс' : 'нет ответа');
+          (r.route === 'direct' ? 'Без прокси Lipa' : 'Через прокси Lipa') +
+          ' · ' +
+          (r.ok ? r.ms + ' мс' : 'нет ответа');
         if (!r.ok) el.className = 'fail';
         return el;
       }),
@@ -180,75 +191,160 @@ $('proxyForm').onsubmit = run(() => saveNetwork(network()));
 $('forget').onclick = () =>
   dialog(
     'Забыть прокси?',
-    'Сервер и данные входа будут удалены из настроек. Останется прямое подключение.',
+    'Сервер и данные входа будут удалены из настроек. Lipa продолжит использовать сеть Mac.',
     () => saveNetwork({ mode: 'auto' }),
     'Забыть',
   );
-function transfers(activity) {
-  const rows = activity.map((item) => {
-    const row = document.createElement('div'),
-      label = document.createElement('div'),
-      n = document.createElement('span');
-    row.className = 'transfer';
-    label.textContent =
-      { waiting: 'В очереди', upload: 'Загрузка', download: 'Чтение' }[item.type] + ' · ' + item.name;
-    label.title = item.name;
-    const bar = document.createElement('progress');
-    if (item.total && item.done) {
-      bar.max = item.total;
-      bar.value = item.done;
-    }
-    label.append(bar);
-    n.textContent = format(item.done) + ' / ' + format(item.total);
-    row.append(label, n);
-    return row;
-  });
-  if (!rows.length) {
-    const empty = document.createElement('div');
-    empty.textContent = 'Нет активных передач';
-    empty.className = 'row';
-    rows.push(empty);
-  }
-  $('activity').replaceChildren(...rows);
+function showIssue() {
+  const onDisk = current === 'disk' && s.phase === 'ready';
+  const message = onDisk
+    ? s.locked
+      ? 'В настройках разблокируйте зашифрованные файлы.'
+      : !s.mounted || s.historyError || s.queueError
+        ? s.problem
+        : ''
+    : s.problem || s.queueError;
+  text('problem', message || '');
+  show('problem', !!message);
 }
 function updateButtons() {
+  const ready = s.phase === 'ready';
+  const blocked =
+    s.busy ||
+    !!s.activity.length ||
+    s.saving ||
+    !!s.deleting ||
+    (s.mounted && (!!s.queueError || !s.checkedAt));
   $('open').disabled = s.busy;
-  $('sync').disabled = s.busy;
-  $('labelLegacy').disabled = s.phase !== 'ready' || s.busy;
-  $('disconnect').disabled = s.busy;
+  $('sync').disabled = blocked;
+  $('sync').title = blocked
+    ? 'Дождитесь завершения операций и проверки очереди'
+    : 'Обновить каталог';
+  $('retry').disabled = s.busy;
+  $('labelLegacy').disabled = !ready || blocked;
+  $('disconnect').disabled = blocked;
+  $('disconnect').title = blocked
+    ? 'Сначала дождитесь завершения операций и проверки очереди'
+    : 'Проверить очередь и отключить диск';
   $('getQr').disabled = s.phase !== 'idle';
   $('usePhone').disabled = s.phase !== 'idle';
-  $('encrypt').disabled = s.phase !== 'ready';
+  $('encrypt').disabled = !ready || blocked;
   $('cache').disabled = s.mounted;
   $('resetCache').disabled = s.mounted;
   $('changeKey').disabled = s.phase !== 'idle';
-  $('signout').disabled = s.busy;
+  $('signout').disabled = blocked;
+  for (const button of pending) button.disabled = true;
+}
+function showConnection() {
+  const { title, mode, dot } = DriveStatus.network(s);
+  text('route', title);
+  text('modeLabel', mode);
+  $('dot').className = 'dot ' + dot;
+  text('connectionTitle', title);
+  $('connectionTitle').parentElement.classList.toggle('bad', dot === 'bad');
+  text(
+    'routeHint',
+    mode + '. Системный VPN может быть включён. Lipa не меняет и не проверяет его настройки.',
+  );
+  text('diskCheck', s.mounted ? 'Подключён' : 'Отключён');
+  text(
+    'queueCheck',
+    !s.mounted
+      ? 'Диск отключён'
+      : s.queueError
+        ? 'Нет ответа'
+        : s.checkedAt
+          ? 'Проверено в ' + time(s.checkedAt)
+          : 'Проверяем…',
+  );
+  text('replyCheck', time(s.onlineAt) || 'Нет данных');
+  text(
+    'proxyCheck',
+    s.network.host ? (s.network.type === 'socks5' ? 'SOCKS5' : 'MTProxy') : 'Не задан',
+  );
+  text(
+    'catalogCheck',
+    s.catalogError
+      ? 'Нет подтверждения'
+      : s.saving
+        ? 'Сохраняем…'
+        : time(s.savedAt) || 'Нет данных',
+  );
+}
+function showDashboard() {
+  const view = DriveStatus.summary(s);
+  text('summary', view.title);
+  text('guidance', view.desc);
+  const icon = $('summaryIcon');
+  if (icon.getAttribute('href') !== '#i-' + view.icon) icon.setAttribute('href', '#i-' + view.icon);
+  $('summary').parentElement.className = 'heading ' + (view.tone || '');
+  show('helpActions', view.icon === 'alert');
+  show('retry', !!view.retry);
+  text('retryText', pending.has($('retry')) ? 'Проверяем…' : view.retry || '');
+  text('badge', String(s.activity.length));
+  show('badge', !!s.activity.length);
+  transfers(s.activity, s);
+  const hasHistory = s.history.length > 0;
+  const rows = hasHistory ? s.history.slice(0, 3) : s.recentFiles;
+  text('recentTitle', hasHistory || !rows.length ? 'Последние события' : 'Файлы на диске');
+  const empty = !rows.length && !s.activity.length && !s.saving;
+  $('recentTitle').parentElement.hidden = !rows.length && !empty;
+  show('noEvents', empty);
+  text('emptyTitle', s.mounted ? 'Пока нет передач' : 'Нет недавних событий');
+  recent(rows);
+  events(s.history);
+  show('noHistory', !hasHistory);
+  show('clearHistory', hasHistory);
+  show('deletionHint', !s.activity.length && !s.saving);
+  text('openLabel', s.mounted ? 'Открыть в Finder' : s.busy ? 'Подключаем…' : 'Подключить диск');
+  show('disconnect', s.mounted);
+  text('diskStatus', s.mounted ? 'Диск подключён' : 'Диск отключён');
+  text(
+    'diskCounts',
+    'Файлов — ' + s.stats.files + ' · Папок — ' + s.stats.dirs + ' · ' + format(s.stats.bytes),
+  );
+  text(
+    'catalogTime',
+    pending.has($('sync'))
+      ? 'Обновляем каталог…'
+      : s.queueError
+        ? 'Очередь недоступна'
+        : s.catalogError
+          ? 'Каталог не сохранён'
+          : s.saving
+            ? 'Сохраняем каталог…'
+            : s.savedAt
+              ? 'Каталог проверен в ' + time(s.savedAt)
+              : '',
+  );
+  if ($('fileDialog').open && selectedFile) {
+    const currentItem = [...s.history, ...s.recentFiles].find(
+      (item) => item.id === selectedFile.id,
+    );
+    $('openMessage').disabled = !currentItem?.canOpen;
+    show('findFile', s.mounted && currentItem?.canReveal);
+    if (currentItem && currentItem.canOpen !== selectedFile.canOpen) showFile(currentItem);
+  }
 }
 function render(next) {
   const previous = s;
   s = next;
   if (!networkLoaded) fill(s.network);
-  text('version', '0.1.2 · бета');
-  text('route', routeLabels[s.route] || 'Подключаемся…');
-  text(
-    'modeLabel',
-    s.network.mode === 'auto' && !s.network.host ? 'Прокси не задан' : modes[s.network.mode],
-  );
-  $('dot').className =
-    'dot ' +
-    (['direct', 'mixed', 'proxy'].includes(s.route)
-      ? 'ok'
-      : s.route === 'offline'
-        ? 'bad'
-        : s.route === 'idle'
-          ? ''
-          : 'busy');
+  showConnection();
   const ready = s.phase === 'ready',
-    waiting = ['resume', 'opening', 'connecting'].includes(s.phase);
+    waiting = ['resume', 'opening', 'catalog', 'connecting'].includes(s.phase);
+  document.querySelector('[data-tab="history"]').hidden = !ready;
+  if (!ready && current === 'history') page('disk');
+  show('diskBar', ready);
+  show('diskDetails', ready);
+  show('open', ready);
+  showIssue();
   const keys = !s.hasApi || editKey;
-  const step = { code: 'Код Telegram', password: 'Пароль 2FA', idle: phone ? 'Номер телефона' : '' }[
-    s.phase
-  ];
+  const step = {
+    code: 'Код Telegram',
+    password: 'Пароль 2FA',
+    idle: phone ? 'Номер телефона' : '',
+  }[s.phase];
   show('home', ready);
   show('waiting', waiting);
   show('keys', !ready && keys);
@@ -270,7 +366,16 @@ function render(next) {
     $('qr').removeAttribute('src');
     show('qr', false);
   }
-  text('waitText', s.phase === 'opening' ? 'Открываем закрытый канал…' : 'Подключаемся к Telegram…');
+  text(
+    'waitText',
+    s.phase === 'opening'
+      ? 'Открываем закрытый канал…'
+      : s.phase === 'catalog'
+        ? 'Читаем каталог файлов…'
+        : s.phase === 'resume' && s.problem
+          ? 'Повторим подключение автоматически.'
+          : 'Подключаемся к Telegram…',
+  );
   if (step) {
     text('prompt', step);
     $('value').type = s.phase === 'password' ? 'password' : s.phase === 'idle' ? 'tel' : 'text';
@@ -282,23 +387,14 @@ function render(next) {
     }
   }
   text('folder', s.location);
-  text('owner', s.user);
-  text('open', s.mounted ? 'Открыть в Finder' : s.busy ? 'Подключаем…' : 'Подключить диск');
-  show('disconnect', s.mounted);
-  text('diskStatus', s.mounted ? 'Подключён' : 'Отключён');
-  text('counts', 'Файлов — ' + s.stats.files + ' · Папок — ' + s.stats.dirs);
-  text('bytes', format(s.stats.bytes));
-  text(
-    'saved',
-    s.deleting
-      ? 'Удаляем из Telegram · ' + s.deleting
-      : s.saving
-        ? 'Сохраняем каталог…'
-        : s.activity.length
-          ? 'Есть активные передачи'
-          : 'Нет несохранённых изменений',
-  );
-  if (ready) transfers(s.activity);
+  if (ready) showDashboard();
+  else if (previous?.phase === 'ready') {
+    transfers([], s);
+    recent([]);
+    events([]);
+    show('badge', false);
+    $('fileDialog').close();
+  }
   $('autoMount').checked = s.autoMount;
   text('cachePath', s.cache);
   show('resetRow', s.customCache);
@@ -307,8 +403,6 @@ function render(next) {
   text('account', s.user || (s.hasApi ? 'Ключи сохранены' : 'Ключи не заданы'));
   show('signout', ready || s.phase === 'resume');
   show('changeKey', !ready && s.phase !== 'resume');
-  if (current === 'disk' && (previous?.problem !== s.problem || previous?.locked !== s.locked))
-    error(s.problem || (s.locked ? 'В настройках разблокируйте зашифрованные файлы.' : ''));
   updateButtons();
 }
 $('getKey').onclick = run(() => call('developer'));
@@ -345,8 +439,54 @@ $('open').onclick = run(async () => {
   if (!s.mounted) await call('mount');
   if (s.mounted) await call('openDrive');
 });
+function showFile(item) {
+  selectedFile = item;
+  text('fileTitle', DriveStatus.baseName(item.name));
+  FileLists.details(item);
+  const hint = DriveStatus.details(item);
+  text('fileHint', hint);
+  show('fileHint', !!hint);
+  $('openMessage').disabled = !item.canOpen;
+  show('openMessage', !!item.canOpen);
+  show('findFile', s.mounted && item.canReveal);
+  if (!$('fileDialog').open) $('fileDialog').showModal();
+}
+$('closeFile').onclick = () => $('fileDialog').close();
+$('fileDialog').onclose = () => {
+  selectedFile = null;
+  $('fileDetails').replaceChildren();
+  text('fileTitle', '');
+  text('fileHint', '');
+};
+$('openMessage').onclick = run(async () => {
+  const id = selectedFile.id;
+  $('fileDialog').close();
+  await call('openMessage', id);
+});
+$('findFile').onclick = run(async () => {
+  const id = selectedFile.id;
+  $('fileDialog').close();
+  await call('revealFile', id);
+});
+$('clearHistory').onclick = () =>
+  dialog(
+    'Очистить историю на этом Mac?',
+    'Убрать записи о завершённых операциях? Файлы на диске и сообщения в Telegram сохранятся.',
+    async () => {
+      await call('clearHistory');
+      notify('История очищена');
+    },
+    'Очистить',
+  );
+$('retry').onclick = run(async () => {
+  const checking = !!s.queueError;
+  text('retryText', 'Проверяем…');
+  await call('retry');
+  if (!s.queueError) notify(checking ? 'Очередь проверена' : 'Повтор запрошен');
+});
 $('disconnect').onclick = run(() => call('unmount'));
 $('sync').onclick = run(async () => {
+  text('catalogTime', 'Обновляем каталог…');
   await call('sync');
   notify('Список обновлён');
 });
@@ -412,6 +552,38 @@ $('signout').onclick = () =>
   );
 run(async () => {
   await window.__TAURI__.event.listen('drive-state', (event) => render(event.payload));
-  await window.__TAURI__.event.listen('drive-error', (event) => error(event.payload));
-  await call('state');
+  await window.__TAURI__.event.listen('drive-error', (event) => {
+    // A dead sidecar cannot confirm completion. Do not leave the previous
+    // green check or active controls on screen after losing the service.
+    if ($('fileDialog').open) $('fileDialog').close();
+    if ($('dialog').open) $('dialog').close();
+    page('disk');
+    for (const id of [
+      'home',
+      'welcome',
+      'waiting',
+      'login',
+      'keys',
+      'setupNetwork',
+      'open',
+      'diskBar',
+      'badge',
+      'problem',
+    ])
+      show(id, false);
+    text('route', 'Сервис недоступен');
+    text('modeLabel', 'Перезапустите Lipa');
+    $('dot').className = 'dot bad';
+    error(event.payload);
+    s = null;
+    document.querySelector('aside').inert = true;
+  });
+  try {
+    await call('state');
+  } catch (e) {
+    show('waiting', false);
+    text('route', 'Не удалось подключиться');
+    $('dot').className = 'dot bad';
+    throw e;
+  }
 })();

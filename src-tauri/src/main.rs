@@ -55,7 +55,12 @@ fn reveal(target: &str) -> Reply {
     Ok(Value::Null)
 }
 impl Drive {
-    fn launch(app: &AppHandle, folder: &Path, resources: &Path) -> Result<Self, String> {
+    fn launch(
+        app: &AppHandle,
+        folder: &Path,
+        resources: &Path,
+        status: MenuItem<tauri::Wry>,
+    ) -> Result<Self, String> {
         fs::create_dir_all(folder).map_err(|_| "Не удалось создать папку приложения.")?;
         let lock = File::create(folder.join("instance")).map_err(|_| LOST)?;
         lock.try_lock().map_err(|_| "Lipa Drive уже запущен.")?;
@@ -90,11 +95,18 @@ impl Drive {
         let replies = pending.clone();
         let handle = app.clone();
         std::thread::spawn(move || {
+            let mut menu_text = String::new();
             for line in reader.lines().map_while(Result::ok) {
                 let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
                 if msg["event"] == "state" {
+                    if let Some(label) = msg["data"]["menu"].as_str() {
+                        if label != menu_text {
+                            let _ = status.set_text(label);
+                            menu_text = label.to_owned();
+                        }
+                    }
                     let _ = handle.emit_to("main", "drive-state", msg["data"].take());
                 } else if let Some(id) = msg["id"].as_u64() {
                     if let Some(tx) = replies.lock().unwrap().remove(&id) {
@@ -109,6 +121,7 @@ impl Drive {
             }
             let _ = child.wait();
             replies.lock().unwrap().clear();
+            let _ = status.set_text("Сервис недоступен");
             let _ = handle.emit_to("main", "drive-error", LOST);
         });
         Ok(Self {
@@ -175,10 +188,51 @@ async fn drive(app: AppHandle, action: String, mut arg: Value) -> Reply {
         }
         "autoMount" | "saveNetwork" | "key" => worker.persist_key()?,
         "state" | "probe" | "qr" | "phone" | "code" | "password" | "resetLogin" | "mount"
-        | "unmount" | "sync" | "labelLegacy" | "encryption" | "logout" | "openDrive" => {}
+        | "unmount" | "sync" | "openMessage" | "revealFile" | "clearHistory" | "retry"
+        | "labelLegacy" | "encryption" | "logout" | "openDrive" => {}
         _ => return Err("Команда недоступна.".into()),
     }
     let reply = worker.request(&action, arg).await?;
+    if action == "openMessage" {
+        // The webview supplies only an opaque receipt ID. The service resolves it
+        // against the current account's catalog. Never accept an arbitrary URL.
+        let invalid = "Сообщение недоступно.";
+        let channel = reply["channel"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|id| *id > 0)
+            .ok_or(invalid)?;
+        let post = reply["post"].as_u64().filter(|id| *id > 0).ok_or(invalid)?;
+        return reveal(&format!("tg://privatepost?channel={channel}&post={post}")).map_err(|_| {
+            "Не удалось открыть сообщение. Проверьте, установлен ли Telegram на Mac.".into()
+        });
+    }
+    if action == "revealFile" {
+        let invalid = "Файл недоступен на диске.";
+        let relative = reply.as_str().ok_or(invalid)?;
+        if relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(invalid.into());
+        }
+        let item = app
+            .path()
+            .home_dir()
+            .map_err(|_| LOST)?
+            .join("Lipa Drive")
+            .join(relative);
+        // -R selects the item without opening or executing its contents.
+        if !Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(item)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return Err(invalid.into());
+        }
+        return Ok(Value::Null);
+    }
     if action == "openDrive" {
         let folder = app.path().home_dir().map_err(|_| LOST)?.join("Lipa Drive");
         if reply.as_str() != folder.to_str() {
@@ -227,7 +281,9 @@ fn main() {
         .setup(|app| {
             let folder = app.path().app_data_dir()?;
             let resources = app.path().resource_dir()?;
-            let drive = match Drive::launch(app.handle(), &folder, &resources) {
+            let status =
+                MenuItem::with_id(app, "status", "Запускаем Lipa Drive…", false, None::<&str>)?;
+            let drive = match Drive::launch(app.handle(), &folder, &resources, status.clone()) {
                 Ok(d) => d,
                 Err(msg) => {
                     rfd::MessageDialog::new()
@@ -240,7 +296,7 @@ fn main() {
             app.manage(drive);
             let open = MenuItem::with_id(app, "open", "Открыть Lipa Drive", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "exit", "Завершить Lipa Drive", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &exit])?;
+            let menu = Menu::with_items(app, &[&status, &open, &exit])?;
             TrayIconBuilder::new()
                 .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
                     "../../art/tray.png"

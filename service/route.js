@@ -155,6 +155,10 @@ class Router {
     this.status = state;
     this.onState(state);
   }
+  reconnect() {
+    // Wake backoff without interrupting an established transfer or changing routes.
+    for (const conn of this.active) if (!conn.ready) conn.wake?.();
+  }
   change(config) {
     this.config = normalize(config);
     this.revision++;
@@ -265,6 +269,8 @@ function makeConnection(router) {
       const version = router.revision;
       try {
         const result = await current.recv();
+        if (current === this.inner && !this.stopped && version === router.revision)
+          router.onlineAt = Date.now();
         if (!this.ready) {
           this.ready = true;
           clearTimeout(this.timer);

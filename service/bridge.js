@@ -1,10 +1,12 @@
 'use strict';
 const http = require('node:http');
-const { createReadStream, createWriteStream } = require('node:fs');
+const { createReadStream } = require('node:fs');
 const { createHash, randomBytes } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { clean, parent, failure } = require('./library');
+const metadata = require('./metadata');
+const { isFinderInfo } = metadata;
 const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs/promises');
@@ -47,33 +49,16 @@ function range(size, value) {
   if (a > b || a >= size) throw failure(416);
   return [a, b];
 }
-// Finder writes a .DS_Store per directory. rclone validates each PUT with
-// a PROPFIND. Preserve these files locally, outside the cloud catalog.
-const isFinderInfo = (name) => path.posix.basename(name) === '.DS_Store';
-function infoPath(lib, name) {
-  const digest = createHash('sha256').update(parent(name)).digest('hex');
-  return path.join(lib.file + '.finder', digest);
-}
-async function finderInfo(file) {
-  try {
-    const stat = await fs.stat(file);
-    return { size: stat.size, time: Math.floor(stat.mtimeMs) };
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-  }
-}
-async function writeInfo(file, req) {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + '.' + id();
-  try {
-    await pipeline(req, createWriteStream(tmp, { flags: 'wx', mode: 0o600 }));
-    await fs.rename(tmp, file);
-  } finally {
-    await fs.unlink(tmp).catch(() => {});
-  }
+function uploadError(e) {
+  if (e.status === 423) return 'Сначала разблокируйте шифрование в настройках.';
+  if (e.status === 409) return 'Файл или его папка изменились во время отправки.';
+  if (e.status === 400) return 'Не удалось прочитать файл целиком.';
+  if (e.code === 'ENOSPC') return 'Недостаточно места для записи на Mac.';
+  return 'Telegram не подтвердил отправку файла.';
 }
 class Bridge {
-  constructor(library, changed) {
+  constructor(library, changed, onTransfer = () => {}) {
+    this.onTransfer = onTransfer;
     this.library = library;
     this.changed = changed;
     this.token = id();
@@ -106,8 +91,8 @@ class Bridge {
     const name = resource(req.url),
       lib = this.library,
       method = req.method;
-    const local = isFinderInfo(name) ? infoPath(lib, name) : null;
-    const meta = local ? await finderInfo(local) : lib.items.get(name);
+    const local = isFinderInfo(name);
+    const meta = local ? await metadata.info(lib, name) : lib.items.get(name);
     const finish = (status, body = '') => {
       res.writeHead(status);
       res.end(body);
@@ -118,33 +103,53 @@ class Bridge {
       res.setHeader('Allow', 'OPTIONS, PROPFIND, HEAD, GET, PUT, MKCOL, MOVE, COPY, DELETE');
       return finish(200);
     }
-    if (/(^|\/)(\._[^/]*|\.Spotlight-V100|\.fseventsd|\.Trashes|\.TemporaryItems)(\/|$)/.test(name)) {
-      req.resume();
-      return finish(['PUT', 'MKCOL'].includes(method) ? 201 : 404);
-    }
-    if (local) {
-      if (!lib.items.get(parent(name))?.directory) throw failure(409);
-      if (method === 'PUT') {
-        await writeInfo(local, req);
-        return finish(meta ? 204 : 201);
-      }
-      if (method === 'MKCOL') throw failure(405);
+    if (local && method === 'PUT') {
+      if (meta?.directory) throw failure(409);
+      await metadata.put(lib, name, req);
+      return finish(meta ? 204 : 201);
     }
     if (method === 'MKCOL') {
-      lib.mkdir(name);
+      if (local) {
+        if (meta) throw failure(405);
+        await metadata.mkdir(lib, name);
+      } else lib.mkdir(name);
       return finish(201);
     }
     if (method === 'PUT') {
       const total = Number(req.headers['content-length']) || 0;
-      const item = { name, total, done: 0, type: 'upload' };
+      const queued = this.finder?.queue.find((x) => x.name === name && !x.acknowledged);
+      const item = {
+        name,
+        total,
+        done: 0,
+        type: 'upload',
+        id: id(),
+        startedAt: Date.now(),
+        queueId: queued?.id,
+        attempt: queued ? Math.max(1, queued.tries + (queued.uploading ? 0 : 1)) : 1,
+      };
       this.active.set(req, item);
       this.changed();
       try {
-        await lib.write(name, req, req.headers['content-length'], (n) => {
-          item.done = n;
-          this.changed();
-        });
+        this.onTransfer('start', item);
+        await lib.write(
+          name,
+          req,
+          req.headers['content-length'],
+          (n) => {
+            item.done = n;
+            this.changed();
+          },
+          item.id,
+        );
+        item.rev = lib.rev;
+        this.finder?.acknowledge(item);
+        this.onTransfer('success', item);
         return finish(meta ? 204 : 201);
+      } catch (e) {
+        item.error = uploadError(e);
+        this.onTransfer('failure', item);
+        throw e;
       } finally {
         this.active.delete(req);
         this.changed();
@@ -154,10 +159,10 @@ class Bridge {
     if (method === 'PROPFIND') {
       let xml = row(name, meta);
       if (meta.directory && req.headers.depth !== '0') {
-        for (const [k, v] of lib.items) if (k !== name && parent(k) === name) xml += row(k, v);
-        const child = path.posix.join(name, '.DS_Store');
-        const info = await finderInfo(infoPath(lib, child));
-        if (info) xml += row(child, info);
+        if (!local)
+          for (const [k, v] of lib.items)
+            if (k !== name && parent(k) === name && !isFinderInfo(k)) xml += row(k, v);
+        for (const [k, v] of await metadata.list(lib, name)) xml += row(k, v);
       }
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       return finish(
@@ -168,16 +173,20 @@ class Bridge {
       );
     }
     if (method === 'DELETE') {
-      if (local) await fs.unlink(local);
+      if (local) await metadata.remove(meta);
       else lib.remove(name);
       return finish(204);
     }
     if (method === 'MOVE' || method === 'COPY') {
       if (!req.headers.destination) throw failure(400);
-      const target = resource(req.headers.destination),
-        exists = lib.items.has(target);
-      if (local || isFinderInfo(target)) throw failure(403);
-      lib.relocate(name, target, method === 'COPY', req.headers.overwrite !== 'F');
+      const target = resource(req.headers.destination);
+      const copy = method === 'COPY',
+        overwrite = req.headers.overwrite !== 'F';
+      if (local !== isFinderInfo(target)) throw failure(403);
+      const exists = local
+        ? await metadata.relocate(lib, name, meta, target, copy, overwrite)
+        : lib.items.has(target);
+      if (!local) lib.relocate(name, target, copy, overwrite);
       return finish(exists ? 204 : 201);
     }
     if (method !== 'GET' && method !== 'HEAD') throw failure(405);
@@ -191,12 +200,19 @@ class Bridge {
       res.setHeader('Content-Range', 'bytes ' + first + '-' + last + '/' + meta.size);
     }
     if (method === 'HEAD' || !meta.size) return res.end();
-    if (local) return pipeline(createReadStream(local, { start: first, end: last }), res);
+    if (local) return pipeline(createReadStream(meta.file, { start: first, end: last }), res);
     if (meta.sealed && !lib.key) {
       res.removeHeader('Content-Length');
       throw failure(423);
     }
-    const item = { name, total: last - first + 1, done: 0, type: 'download' };
+    const item = {
+      name,
+      total: last - first + 1,
+      done: 0,
+      type: 'download',
+      id: id(),
+      startedAt: Date.now(),
+    };
     this.active.set(req, item);
     this.changed();
     try {
@@ -223,31 +239,94 @@ class Finder {
     this.bridge = bridge;
     this.changed = changed;
     this.queue = [];
+    this.queueError = '';
+    this.checkedAt = 0;
+    this.completed = new Map();
+    this.sequence = 0;
+    bridge.finder = this;
   }
+  // A virtual file can still exist in rclone until it verifies the PUT.
+  // Keep it for the strict unmount check but do not show it as waiting.
+  acknowledge(item) {
+    const entry = this.queue.find(
+      (x) => x.name === item.name && (!item.queueId || x.id === item.queueId),
+    );
+    if (entry) entry.acknowledged = true;
+    this.completed.set(item.name, {
+      id: item.queueId || entry?.id,
+      sequence: this.sequence,
+      attempt: item.attempt,
+      total: item.total,
+    });
+  }
+  async controlRequest(method, body = {}) {
+    const result = await fetch(this.control + '/vfs/' + method, {
+      method: 'POST',
+      headers: { Authorization: this.authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(2500),
+      redirect: 'error',
+    });
+    if (!result.ok) throw Error();
+    return result.json();
+  }
+  // Periodic polls can share one in-flight request. Strict callers always
+  // request a fresh snapshot after all earlier requests have settled.
   async poll(strict = false) {
     if (!this.child) return;
+    const previous = this.polling;
+    if (previous && !strict) return previous.catch(() => {});
+    const child = this.child;
+    const run = () => this.checkQueue(child, strict);
+    const task = previous ? previous.then(run, run) : run();
+    this.polling = task;
     try {
-      const r = await fetch(this.control + '/vfs/queue', {
-        method: 'POST',
-        headers: { Authorization: this.authorization, 'Content-Type': 'application/json' },
-        body: '{}',
-        signal: AbortSignal.timeout(2500),
+      await task;
+    } finally {
+      if (this.polling === task) this.polling = null;
+    }
+  }
+  async checkQueue(child, strict) {
+    const sequence = ++this.sequence;
+    try {
+      if (this.child !== child) throw Error();
+      const { queue } = await this.controlRequest('queue');
+      if (queue !== null && !Array.isArray(queue)) throw Error();
+      const entries = (queue || []).map((x) => {
+        if (!Number.isSafeInteger(x.id) || x.id < 0 || typeof x.name !== 'string' || !x.name)
+          throw Error();
+        const name = clean(x.name);
+        const key = 'queue:' + x.id;
+        const completed = this.completed.get(name);
+        const tries = Number.isSafeInteger(x.tries) ? x.tries : 0;
+        const uploading = !!x.uploading;
+        const acknowledged =
+          !!completed &&
+          (!completed.id || completed.id === key) &&
+          (!completed.total || completed.total === x.size) &&
+          (sequence <= completed.sequence || (uploading && tries <= completed.attempt));
+        return {
+          id: key,
+          name,
+          total: x.size,
+          done: 0,
+          type: 'waiting',
+          uploading,
+          tries,
+          acknowledged,
+          retryAt:
+            tries && !uploading && x.expiry > 0 ? Date.now() + Math.round(x.expiry * 1000) : 0,
+        };
       });
-      if (!r.ok) throw Error();
-      const { queue } = await r.json();
-      this.queue = (queue || []).map((x) => ({
-        name: '/' + x.name,
-        done: 0,
-        total: x.size,
-        type: 'waiting',
-      }));
-      if (strict && !this.queue.length) {
+      if (!entries.length && (strict || this.queue.some((x) => x.dirty))) {
         const base = path.join(this.cache, 'vfsMeta');
-        const entries = await fs.readdir(base, { recursive: true, withFileTypes: true }).catch((e) => {
-          if (e.code === 'ENOENT') return [];
-          throw e;
-        });
-        for (const entry of entries) {
+        const files = await fs
+          .readdir(base, { recursive: true, withFileTypes: true })
+          .catch((e) => {
+            if (e.code === 'ENOENT') return [];
+            throw e;
+          });
+        for (const entry of files) {
           if (!entry.isFile()) continue;
           const file = path.join(entry.parentPath, entry.name);
           const raw = await fs.readFile(file, 'utf8').catch((e) => {
@@ -255,14 +334,67 @@ class Finder {
             throw e;
           });
           const info = JSON.parse(raw);
-          if (info.Dirty)
-            this.queue.push({ name: entry.name, done: 0, total: info.Size || 0, type: 'waiting' });
+          if (!info.Dirty) continue;
+          const relative = path.relative(base, file).split(path.sep);
+          if (relative.length > 1) relative.shift();
+          const name = clean(relative.join('/'));
+          entries.push({
+            id: 'dirty:' + createHash('sha256').update(name).digest('hex'),
+            name,
+            done: 0,
+            total: info.Size || 0,
+            type: 'waiting',
+            dirty: true,
+            tries: 0,
+            uploading: false,
+            acknowledged: false,
+            retryAt: 0,
+          });
         }
       }
+      if (this.child !== child) throw Error();
+      const acknowledged = new Set(entries.filter((x) => x.acknowledged).map((x) => x.name));
+      for (const name of this.completed.keys())
+        if (!acknowledged.has(name)) this.completed.delete(name);
+      this.queue = entries;
+      this.checkedAt = Date.now();
+      this.queueError = '';
       this.changed();
     } catch {
-      if (strict) throw Error('Не удалось проверить очередь rclone.');
+      const message = 'Не удалось проверить очередь rclone.';
+      if (this.child === child) {
+        this.queueError = message;
+        this.changed();
+      }
+      if (strict) throw Error(message);
     }
+  }
+  async retry() {
+    if (!this.child || !this.ready) throw Error('Диск отключён.');
+    const child = this.child;
+    await this.poll(true);
+    let count = 0;
+    const failed = new Set();
+    for (const x of this.queue) {
+      if (!x.tries || x.uploading || x.acknowledged || !x.id.startsWith('queue:')) continue;
+      if (this.child !== child) throw Error('Диск отключён.');
+      try {
+        // Ask rclone to schedule its own queued write now. Never send a
+        // second upload or touch cache files to implement a manual retry.
+        await this.controlRequest('queue-set-expiry', {
+          id: Number(x.id.slice(6)),
+          expiry: -1000000000,
+        });
+        count++;
+      } catch {
+        failed.add(x.id);
+      }
+    }
+    if (this.child !== child) throw Error('Диск отключён.');
+    await this.poll(true);
+    if (this.queue.some((x) => failed.has(x.id) && !x.uploading && !x.acknowledged))
+      throw Error('Не удалось ускорить повтор. Lipa повторит отправку автоматически.');
+    return count;
   }
   async attach(cache) {
     if (this.child) return;
@@ -311,7 +443,7 @@ class Finder {
         '--vfs-cache-poll-interval=30s',
         '--transfers=2',
         '--dir-cache-time=15s',
-        '--vfs-read-chunk-size=8M',
+        '--vfs-read-chunk-size=1M',
         '--vfs-read-chunk-size-limit=24M',
         '--buffer-size=1M',
         '--volname=Lipa Drive',
@@ -329,6 +461,7 @@ class Finder {
         },
       },
     );
+    this.completed.clear();
     this.child = child;
     let last = '';
     child.stderr.on('data', (b) => {
@@ -353,7 +486,7 @@ class Finder {
       if (this.control && (await mounted(root))) {
         await this.poll(true);
         this.ready = true;
-        this.clock = setInterval(() => this.poll(), 2500);
+        this.clock = setInterval(() => this.poll(), 750);
         this.changed();
         return;
       }
@@ -370,7 +503,7 @@ class Finder {
     if (await mounted(this.folder)) {
       await exec('/sbin/umount', [this.folder], { timeout: 10000 }).catch(() => {});
       if (await mounted(this.folder)) {
-        this.clock = setInterval(() => this.poll(), 2500);
+        this.clock = setInterval(() => this.poll(), 750);
         throw Error('Закройте открытые на диске файлы.');
       }
     }

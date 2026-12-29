@@ -18,7 +18,7 @@ jobs:
           node-version: '26.10.0'
       - run: npm ci --ignore-scripts
       - run: LIPA_TEST_LARGE=1 npm test
-      - run: node --check ui/app.js
+      - run: for file in ui/*.js service/*.js; do node --check "$file"; done
       - run: cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version 1 --no-deps > /dev/null
       - run: bash -n tools/package.sh
   macos:

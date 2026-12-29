@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]] || { echo 'Build on Apple Silicon.' >&2; exit 1; }
 version=$(node -p "require('./package.json').version")
 [[ "$(node -p "process.arch")" == arm64 ]]
-mkdir -p vendor dist
+out=${LIPA_DIST_DIR:-"$PWD/dist"}
+mkdir -p vendor "$out"
 if [[ ! -x vendor/rclone ]]; then
   url="https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-osx-arm64.zip"
   curl -fsSL --retry 3 "$url" -o vendor/rclone.zip
@@ -14,7 +15,7 @@ if [[ ! -x vendor/rclone ]]; then
 fi
 echo '51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5  vendor/rclone' | shasum -a 256 -c -
 cargo build --manifest-path src-tauri/Cargo.toml --release --locked
-stage=$(mktemp -d "$PWD/dist/.build.XXXXXXXX")
+stage=$(mktemp -d "$out/.build.XXXXXXXX")
 app="$stage/Lipa Drive.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res"
@@ -51,8 +52,8 @@ codesign --force -s - "$app"
 codesign --verify --deep --strict "$app"
 archive="Lipa-Drive-$version-arm64.zip"
 ditto -c -k --keepParent "$app" "$stage/$archive"
-if [[ -d 'dist/Lipa Drive.app' ]]; then mv 'dist/Lipa Drive.app' "$stage/previous.app"; fi
-mv "$app" dist/
-mv "$stage/$archive" dist/
-(cd dist && shasum -a 256 "$archive" > "$archive.sha256")
-echo "Built dist/$archive"
+if [[ -d "$out/Lipa Drive.app" ]]; then mv "$out/Lipa Drive.app" "$stage/previous.app"; fi
+mv "$app" "$out/"
+mv "$stage/$archive" "$out/"
+(cd "$out" && shasum -a 256 "$archive" > "$archive.sha256")
+echo "Built $out/$archive"
